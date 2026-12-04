@@ -1,43 +1,177 @@
+# Decisions
+
+Each entry says what was decided, why, and what it costs.
+
 ## Django 5.2 LTS on Python 3.13
+
 **Decision:** Pin Django to 5.2.x and Python to 3.13.
-**Why:** 6.1 is newer, but simplejwt only declares support up to Django 5.2 and Python 3.13,
-and drf-spectacular up to 6.0. 5.2 is the newest version every dependency supports, with
-security fixes until April 2028.
+
+**Why:** 6.1 is newer, but simplejwt only declares support up to Django 5.2 and Python 3.13, and drf-spectacular up to 6.0. 5.2 is the newest version every dependency supports, with security fixes until April 2028.
+
 **Trade-off:** We miss 6.x features (background tasks, built-in CSP), none of which we need.
 
-## Event -> Track -> Session
-**Decision:** Event → Track → Session as a chain of one-to-many links, with plenaries as their own track.
-**Why:** A session's event is reached through only its track, so that fact exists in only one place.
-**Trade-off:** A session can't belong to two tracks. Plenaries are their own track, and the API doesn't stop other tracks from scheduling sessions at the same time.
+## Custom user model from the first migration
 
-## Speakers <--> sessions are many-to-many
+**Decision:** `accounts.User` subclasses `AbstractUser`, adds no fields, and was set as `AUTH_USER_MODEL` before the first `migrate`.
+
+**Why:** The first migration creates the user table, and every foreign key to a user (`Event.organizer`, `Venue.created_by`, `Speaker.created_by`, `Registration.attendee`) points at it. Swapping in a custom user model after that means rewriting those tables and the migration history by hand, which is why Django's documentation recommends a custom user model for every new project. An empty subclass costs nothing now and lets us add fields later with an ordinary migration.
+
+**Trade-off:** Almost none. Code must refer to the user model as `settings.AUTH_USER_MODEL` in model fields and as `get_user_model()` elsewhere, never by importing `django.contrib.auth.models.User`.
+
+## One `events` app for the domain models
+
+**Decision:** Venue, Event, Track, Session, Speaker and Registration live in one `events` app; the user model stays in `accounts`. The abstract `TimeStampedModel` sits at the top of `events/models.py`.
+
+**Why:** An app is worth splitting off when it makes sense, or could be reused, without the others. These models all point at each other: a registration means nothing without its event, and a session nothing without its track. Separate apps would only add imports and migration dependencies between them. `TimeStampedModel` is abstract, so it has no table: if another app ever needs it, moving it costs no migration.
+
+**Trade-off:** `events/models.py` will be long. If it gets hard to read, it can become a package (`events/models/`) without touching the database.
+
+## Event → Track → Session
+
+**Decision:** Event → Track → Session is a chain of one-to-many links, with plenaries as their own track.
+
+**Why:** A session reaches its event only through its track, so which event a session belongs to is stored in one place.
+
+**Trade-off:** A session can't belong to two tracks. Because plenaries are their own track, the API doesn't stop other tracks from scheduling sessions at the same time as a plenary.
+
+## Speakers ↔ sessions are many-to-many
+
+**Decision:** Speakers and sessions have a many-to-many relationship (`Session.speakers`).
+
 **Why:** A talk can have several speakers, and a speaker can give several talks.
-**Trade-off:** "A speaker can't be double-booked" can't be a database constraint, because the speaker link and the session times live in different tables. It's either a Python-only check or a documented gap; that's still open.
+
+**Trade-off:** "A speaker can't be double-booked" can't be a plain constraint on any one table: who speaks lives in the join table, and when lives in Session. It is checked in Python instead (see "Speaker double-booking is checked in Python, under a lock").
 
 ## Speakers are not user accounts
-**Why**: most speakers never log in, so organizers enter them.
-**Trade-off 1:** Two unlinked records. Say Alice speaks at PyCon and also registers for DjangoCon. She has a User row, because she logged in to register, and a Speaker row, because an organizer typed her in. Nothing in the database says they're the same person. Change her name in one and the other stays the same. Start from her account and ask "what is Alice speaking at?", and there's no answer.
-**Trade-off 2:** A speaker cannot edit their own information (such as bio or company) The only possible owners to their information are the organizer or admins.
+
+**Decision:** Speakers are not user accounts: they don't log in.
+
+**Why:** Most speakers never log in, so organizers enter them.
+
+**Trade-off:**
+
+- Two unlinked records. Say Alice speaks at PyCon and also registers for DjangoCon. She has a User row, because she logged in to register, and a Speaker row, because an organizer typed her in. Nothing in the database says they're the same person. Change her name in one and the other stays the same. Start from her account and ask "what is Alice speaking at?", and there's no answer.
+- A speaker can't edit their own details (name, organization). Only whoever created the Speaker record, or staff, can.
 
 ## Venue is a table
+
 **Decision:** Venue is its own table.
-**Why:** One single source of truth for venue details, while also allowing us to check event capacity against venue capacity
-**Trade-off:** Venue details in each event are not independent, so an edit reflects in past records.
+
+**Why:** One source of truth for venue details, and it lets us check an event's capacity against its venue's capacity.
+
+**Trade-off:** Events don't keep their own copy of venue details, so editing a venue also changes what its past events show.
+
+## `on_delete` choices
+
+**Decision:**
+
+| Foreign key | `on_delete` |
+|---|---|
+| `Registration.event`, `Event.venue` | `PROTECT` |
+| `Track.event`, `Session.track`, `Registration.attendee` | `CASCADE` |
+| `Event.organizer`, `Venue.created_by`, `Speaker.created_by` | `SET_NULL` (so these fields are nullable) |
+
+**Why:** Each choice answers "when the row this points to is deleted, what happens to this row?"
+
+- `PROTECT` where a delete would destroy something people rely on. An event with registrations must be cancelled instead (see "Cancel events instead of deleting them"); a venue in use must lose its events first. The API turns Django's `ProtectedError` into 409 Conflict.
+- `CASCADE` where the row means nothing without its parent. Tracks and sessions belong to their event, so deleting an event, which `PROTECT` only allows before anyone registers, takes them with it. A registration is its attendee's own data, and deleting the account frees the seat.
+- `SET_NULL` where the record should outlive its owner's account (next entry).
+
+**Trade-off:** `PROTECT` means a delete can fail, so every delete endpoint must handle that. And Django carries out `on_delete` itself, in Python, when you delete through the ORM; the foreign key in the database only refuses dangling references, so a raw SQL `DELETE` fails instead of cascading.
+
+## Staff can reassign records whose owner was deleted
+
+**Decision:** `Event.organizer`, `Venue.created_by` and `Speaker.created_by` are nullable and use `SET_NULL`. When an owner deletes their account, their records stay, without an owner. Only staff can edit an ownerless record, and staff can give it a new owner.
+
+**Why:** Keep existing records: attendees registered for an event shouldn't lose it because its organizer deleted their account.
+
+**Trade-off:** A record may no longer show who created it, and the permission code must handle an owner of `None`.
+
+## Cancel events instead of deleting them
+
+**Decision:** Events have a status (`scheduled` / `cancelled`). A cancelled event rejects new registrations. An event can be deleted only while nobody is registered for it: `Registration.event` uses `PROTECT`, so deleting an event with registrations raises `ProtectedError`, which the API returns as 409 Conflict.
+
+**Why:** Every registered attendee is affected, so rather than orphaning their registrations' link to the event or cascading the delete into them, I decided it's best to keep the records.
+
+**Trade-off:**
+
+- Every registration path must check the event's status.
+- An event with registrations can never be removed.
+- List endpoints must decide whether to show cancelled events.
+
+## Cancelling a registration deletes it
+
+**Decision:** The Registration table holds only active registrations, including those for past events. Cancelling deletes the row.
+
+**Why:** It keeps "no duplicate registrations" a plain unique constraint on the (`attendee`, `event`) pair. If cancelled rows stayed, the constraint would have to apply to active rows only.
+
+**Trade-off:** No record of cancellations.
 
 ## No roles
-**Decision:** Any logged in user can attend an organize an event, while a superuser (`is_staff` in the Django `User` model) is an admin that can create and edit the venue table.
-**Why:** Organizers can attend an event, and an attendee may also organize and event, so we don't fix either role as an attribute of the user, but rather consider it a relationship to the event. Anyone can create an event.
 
-## Cancelling registration = deletion
-**Decision:** The Registration table shows only active registrations and keeps registrations for past events. Cancelling deletes the row.
-**Why:** To enforce the "no duplicate registrations" constraint in a simpler manner, i.e. a plain (user, event) pair
-**Trade-off**: No record of cancellations.
+**Decision:** The user has no role field. Any logged-in user can register for events, organize events, and create venues and speakers. The only account flag the API checks is Django's `is_staff` (next entry).
 
-## Rule-checking
-**Decision:** Rules are checked in Python for clear messages and enforced in the database as the guarantee. To prevent overlapping sessions, we use an exclusion constraint, while capacity uses a row lock to prevent race conditions/simultaneous insertions.
-**Why:** Validating only in Python is vulnerable, but allows for clearer error messages, while database constraints ensures no invalid data can ever be written, even when two requests race.
+**Why:** Organizers can attend events, and an attendee may also organize an event, so "organizer" and "attendee" aren't properties of a user but relationships to an event (`Event.organizer`, `Registration.attendee`).
 
-## 'Cancel' events instead of deleting them
-**Decision:** Add status (scheduled/cancelled) to events. A cancelled event rejects new registrations, and delete is allowed only when nobody is registered for that event.
-**Why:** Every registered attendee is affected, so rather than orphaning their registration's link to the event or cascading a delete into the registrations, I decided that it's best in this case to keep the records.
-**Trade-off:** The Registrations table may hold registrations to a cancelled event.
+**Trade-off:** Anyone can create an event, and there is no approval step.
+
+## Creator-or-staff permissions
+
+**Decision:**
+
+- Anyone, including anonymous users, can read.
+- Any logged-in user can register for events, and can create events, venues and speakers. The creator becomes the owner (`organizer` or `created_by`), set by the server from the logged-in user, never taken from the request body.
+- Only the owner or staff can edit or delete a record. Tracks and sessions have no owner of their own; they belong to their event's organizer.
+- Only an event's organizer, or staff, can see its attendee list.
+
+**Why:** Ownership is a relationship to one record, so one object-level check, "is this user the owner, or staff?", covers every model. Staff means `is_staff`, the flag DRF's `IsAdminUser` checks. `is_superuser` is a different flag, which grants every permission in Django's own permission system; the API doesn't use it.
+
+**Trade-off:**
+
+- Editing rights are all-or-nothing: an organizer can't share an event with a co-organizer.
+- Ownerless records can only be edited by staff. The check must compare users (`obj.organizer == request.user`), not ids: an anonymous user's id is `None` too, so an ownerless record would match it.
+
+## Rule-checking: Python for messages, the database for guarantees
+
+**Decision:** Important rules are checked in Python for clear error messages and enforced in the database as the guarantee:
+
+- CHECK constraints for rules within one row: an event ends after it starts, has a capacity above 0, and has a status from the allowed values (`choices` alone isn't enforced by the database); a session ends after it starts; a venue has a capacity above 0.
+- Unique constraints: a track name once per event; one registration per (attendee, event).
+- An exclusion constraint so no two sessions in the same track overlap. Ranges are half-open, `[start, end)`, so back-to-back sessions don't clash.
+- Registration capacity is checked while holding a lock on the event row (`select_for_update()` inside `transaction.atomic()`), so concurrent registrations count one at a time.
+
+**Why:** A Python check gives a clear error message, but it runs only where our code calls it, and two requests can both pass it before either saves. A database constraint makes sure no invalid data can be written, whoever writes it and however requests race.
+
+**Trade-off:** Each such rule is written twice, in Python and in the database, and the two must agree. A constraint violation that gets past the Python check (because two requests raced) still has to become a clean 400 or 409 response, not a 500.
+
+## Cross-table rules are checked in Python, under a lock
+
+**Decision:** Rules that compare rows in different tables are checked in Python, with no database constraint:
+
+- An event's capacity can't exceed its venue's. It can be broken from either side: raising the event's capacity, or lowering the venue's.
+- An event's capacity can't drop below its number of registrations. It can be broken from either side: registering, or lowering the capacity.
+- A session must fall within its event's start and end. It can be broken from either side: moving the session, or moving the event.
+- Registration is open only for `scheduled` events, and only before the event starts.
+
+Every write path on either side of a rule runs its check inside `transaction.atomic()`, after locking with `select_for_update()` the one row both sides share: the venue for the first rule, the event for the rest.
+
+**Why:** A CHECK constraint sees only the row being written. The shortcut, a CHECK that calls a function which reads the other table, is allowed by PostgreSQL but not supported: it re-runs only when its own row changes, so it guards one side of the rule. The real options cost more than they buy here:
+
+- Triggers on both tables: SQL code on each side of every rule, in hand-written migrations, and a trigger that reads another table still races unless it takes a lock.
+- Copying the other table's value onto the row (e.g. the venue's capacity onto each event), kept in sync by a multi-column foreign key with `ON UPDATE CASCADE`, so the rule becomes a one-row CHECK. That stores a fact twice, and Django can't declare such a foreign key.
+
+The lock closes the race for one line per write path: whichever request comes second waits for the first to commit, then checks fresh data.
+
+**Trade-off:** Writes that bypass our Python code (the shell, `QuerySet.update()`) bypass these rules. Each rule's check lives in two places, e.g. in both the event's and the venue's validation, and every path that writes either side must take the lock: one that forgets can race.
+
+## Speaker double-booking is checked in Python, under a lock
+
+**Decision:** When speakers are added to a session, or a session's times change, Python checks that none of its speakers is in another session that overlaps it. The check runs inside `transaction.atomic()`, after locking with `select_for_update()` the session's row and then its speakers' rows, in id order. There is no database constraint.
+
+**Why:** The rule spans two tables: who speaks lives in the join table, and when lives in Session. A database version exists: copy each session's start and end onto its join-table rows, kept in sync by a multi-column foreign key with `ON UPDATE CASCADE`, then put an exclusion constraint on (speaker, time range). But it needs an explicit through model, hand-written SQL and custom write code in the serializer, for a rare case whose harm is a visible clash an organizer can fix, not lost data. The locks close the race:
+
+- Locking the speakers makes two requests that book the same speaker take turns.
+- Locking the session first makes adding a speaker and moving the session take turns. Otherwise the request moving the session locks only its current speakers, the request adding Bob checks him against the old times, and both pass.
+- Locking in a fixed order (the session, then its speakers by id) stops two requests from each holding a row the other is waiting for, forever (a deadlock).
+
+**Trade-off:** Writes that bypass our Python code skip the check, and every path that adds speakers or moves a session must take the locks, in that order.
