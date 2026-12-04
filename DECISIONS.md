@@ -175,3 +175,35 @@ The lock closes the race for one line per write path: whichever request comes se
 - Locking in a fixed order (the session, then its speakers by id) stops two requests from each holding a row the other is waiting for, forever (a deadlock).
 
 **Trade-off:** Writes that bypass our Python code skip the check, and every path that adds speakers or moves a session must take the locks, in that order.
+
+## Session times are checked in `clean()`, before the constraints
+
+**Decision:** `Session.clean()` raises a `ValidationError` on the `end` field when a session doesn't end after it starts.
+
+**Why:** Before saving, Django's forms check every constraint in Python. The no-overlap constraint is checked with a query that builds a time range from the submitted start and end, and when the end comes first, PostgreSQL refuses to build the range: a `DataError`, which the admin showed as a 500. Django runs `clean()` before the constraint checks and skips every constraint that uses a field that already has an error, so the overlap query never runs on reversed times. The database's CHECK still rejects such a row when something saves without validating.
+
+**Trade-off:** DRF serializers don't call `clean()`, so the API must call it or repeat the check. Any other code that builds a range from user input, such as the overlap check in Python, must check the order first too.
+
+## The admin: tracks inline, sessions on their own page, registrations view-only
+
+**Decision:**
+
+- Tracks are edited inline on their event's page and have no admin page of their own.
+- Sessions have their own page, with a two-box widget for choosing speakers.
+- Registrations can be viewed and deleted in the admin, but not added or edited.
+
+**Why:**
+
+- A track is a name within an event, so it belongs on the event's page.
+- In an inline, Django checks each new row against saved rows only. Unique constraints get an extra check across the new rows; exclusion constraints don't, so two overlapping sessions added in one save would reach the database and fail as a 500 instead of a form error.
+- The capacity, status and start-time checks for registrations live in the API, which the admin doesn't run. Adding registrations in the admin would let staff overbook an event.
+
+**Trade-off:** Staff editing events and sessions in the admin still skip the cross-table checks (capacity against the venue, sessions within their event's dates) unless those checks move into the models' `clean()`. Only trusted staff can reach the admin, so this is a documented gap.
+
+## pytest and pytest-django for tests
+
+**Decision:** Tests run with pytest and pytest-django rather than Django's built-in test runner. Shared fixtures live in `conftest.py`, including factory fixtures (`make_event`, `make_session`) and `at()`, which turns "09:30" into a time on a day 30 days ahead. Constraint tests use values exactly at each rule's line: a capacity of 0, an end equal to the start, a session starting the minute another ends.
+
+**Why:** pytest tests are plain functions with plain `assert`s. Fixtures build test data on demand and build on each other (a session needs a track, which needs an event, which needs a venue), `parametrize` runs one test over many inputs, and `pytest.raises(..., match=...)` checks *which* constraint failed. pytest-django gives each test database access inside a transaction that's rolled back afterwards, and ready-made fixtures such as `admin_client`; version 4.14 supports Django 5.2 and Python 3.13. Values at the line are the only ones that tell the right rule from a near miss: a capacity of -1 is already rejected by `PositiveIntegerField`'s own `>= 0` check, so only 0 proves our constraint exists, and only an end equal to the start tells `>` from `>=`.
+
+**Trade-off:** Two more development dependencies, and the tests need PostgreSQL running: the exclusion constraint and `btree_gist` are PostgreSQL-only, and the test database must be built from the migrations, since `--nomigrations` would skip the extension.
