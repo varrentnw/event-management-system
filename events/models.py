@@ -65,7 +65,7 @@ class Speaker(TimeStampedModel):
 
     def __str__(self):
         return self.name
-    
+
 
 class EventStatus(models.TextChoices):
     SCHEDULED = "scheduled", "Scheduled"
@@ -75,21 +75,19 @@ class EventStatus(models.TextChoices):
 class Event(TimeStampedModel):
     name = models.CharField(max_length=200)
     description = models.TextField(max_length=500)
-    status = models.CharField(max_length=10, choices=EventStatus, default=EventStatus.SCHEDULED)
+    status = models.CharField(
+        max_length=10, choices=EventStatus, default=EventStatus.SCHEDULED
+    )
     start = models.DateTimeField()
     end = models.DateTimeField()
     capacity = models.PositiveIntegerField(validators=[MinValueValidator(1)])
-    venue = models.ForeignKey(
-        Venue,
-        on_delete=models.PROTECT,
-        related_name="events"
-    )
+    venue = models.ForeignKey(Venue, on_delete=models.PROTECT, related_name="events")
     organizer = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        related_name="organized_events"
+        related_name="organized_events",
     )
 
     class Meta:
@@ -101,26 +99,21 @@ class Event(TimeStampedModel):
             ),
             models.CheckConstraint(
                 condition=models.Q(end__gt=models.F("start")),
-                name="event_end_after_start"
+                name="event_end_after_start",
             ),
             models.CheckConstraint(
                 condition=models.Q(status__in=EventStatus.values),
-                name="event_status_valid"
-            )
+                name="event_status_valid",
+            ),
         ]
 
     def __str__(self):
         return self.name
 
 
-
 class Track(TimeStampedModel):
     name = models.CharField(max_length=200)
-    event = models.ForeignKey(
-        Event,
-        on_delete=models.CASCADE,
-        related_name="tracks"
-    )
+    event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name="tracks")
 
     class Meta:
         ordering = ["name", "id"]
@@ -140,11 +133,7 @@ class Session(TimeStampedModel):
     description = models.TextField(blank=True, max_length=500)
     start = models.DateTimeField()
     end = models.DateTimeField()
-    track = models.ForeignKey(
-        Track,
-        on_delete=models.CASCADE,
-        related_name="sessions"
-    )
+    track = models.ForeignKey(Track, on_delete=models.CASCADE, related_name="sessions")
     speakers = models.ManyToManyField(Speaker, related_name="sessions", blank=True)
 
     class Meta:
@@ -156,11 +145,14 @@ class Session(TimeStampedModel):
             ),
             ExclusionConstraint(
                 name="session_no_overlap_per_track",
-                expressions = [
+                expressions=[
                     ("track", RangeOperators.EQUAL),
-                    (TsTzRange("start", "end", RangeBoundary()), RangeOperators.OVERLAPS),
-                ]
-            )
+                    (
+                        TsTzRange("start", "end", RangeBoundary()),
+                        RangeOperators.OVERLAPS,
+                    ),
+                ],
+            ),
         ]
 
     def __str__(self):
@@ -170,14 +162,10 @@ class Session(TimeStampedModel):
 class Registration(models.Model):
     registered_at = models.DateTimeField(auto_now_add=True)
     attendee = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.CASCADE,
-        related_name="registrations"
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="registrations"
     )
     event = models.ForeignKey(
-        Event,
-        on_delete=models.PROTECT,
-        related_name="registrations"
+        Event, on_delete=models.PROTECT, related_name="registrations"
     )
 
     class Meta:
@@ -185,7 +173,7 @@ class Registration(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=["attendee", "event"],
-                name="registration_attendees_unique_per_event"
+                name="registration_attendees_unique_per_event",
             )
         ]
 
