@@ -7,6 +7,7 @@ from django.contrib.postgres.fields import (
 )
 from django.core.validators import MinValueValidator
 from django.db import models
+from django.core.exceptions import ValidationError
 
 
 class TsTzRange(models.Func):
@@ -157,6 +158,10 @@ class Session(TimeStampedModel):
 
     def __str__(self):
         return self.title
+
+    def clean(self):
+        if self.start is not None and self.end is not None and self.end <= self.start:
+            raise ValidationError({"end": "A session must end after it starts."})
 
 
 class Registration(models.Model):
