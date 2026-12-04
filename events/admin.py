@@ -46,7 +46,7 @@ class RegistrationAdmin(admin.ModelAdmin):
     list_display = ["registered_at", "attendee", "event"]
     list_filter = ["event"]
     search_fields = ["attendee__username", "attendee__email"]
-    
+
     def has_add_permission(self, request):
         return False
 
