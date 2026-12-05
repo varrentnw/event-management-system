@@ -4,7 +4,7 @@ import pytest
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from events.models import Event, Session, Track, Venue
+from events.models import Event, Session, Track, Venue, Speaker
 
 
 @pytest.fixture
@@ -32,6 +32,12 @@ def user(django_user_model):
 def venue(user):
     return Venue.objects.create(
         name="Main Hall", location="Jakarta", capacity=300, created_by=user
+    )
+
+@pytest.fixture
+def speaker(user):
+    return Speaker.objects.create(
+        name="John Doe", organization="Company LLC", created_by=user
     )
 
 
@@ -72,6 +78,10 @@ def make_session(track):
         return Session.objects.create(title=title, track=track, start=start, end=end)
 
     return make
+
+@pytest.fixture
+def session(make_session):
+    return make_session()
 
 
 @pytest.fixture

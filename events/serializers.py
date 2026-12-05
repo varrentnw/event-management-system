@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import Venue
+from .models import Venue, Speaker
 
 
 class VenueSerializer(serializers.ModelSerializer):
@@ -22,6 +22,19 @@ class VenueSerializer(serializers.ModelSerializer):
 
 
 # TODO(Speaker): like Venue.
+class SpeakerSerializer(serializers.ModelSerializer):
+    created_by = serializers.SlugRelatedField(slug_field="username", read_only=True)
+
+    class Meta:
+        model = Speaker
+        fields = [
+            "id",
+            "name",
+            "organization",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
 
 # TODO(Event): like Venue, with the owner in `organizer`. Add validate() for
 # "end after start" (see the bookings side example in the guide).
