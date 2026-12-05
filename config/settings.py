@@ -164,4 +164,5 @@ REST_FRAMEWORK = {
     # Lists come in pages of 20: ?page=2.
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 20,
+    "EXCEPTION_HANDLER": "events.exceptions.api_exception_handler",
 }
