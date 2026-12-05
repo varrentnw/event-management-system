@@ -80,11 +80,6 @@ def make_session(track):
     return make
 
 @pytest.fixture
-def session(make_session):
-    return make_session()
-
-
-@pytest.fixture
 def api():
     """An API client with nobody logged in."""
     return APIClient()
@@ -115,3 +110,8 @@ def api_as():
         return client
 
     return make
+
+@pytest.fixture(autouse=True)
+def fast_password_hashing(settings):
+    """Hash test passwords with a fast hasher. Real hashers are slow on purpose."""
+    settings.PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
