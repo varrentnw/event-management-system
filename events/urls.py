@@ -6,5 +6,6 @@ router = DefaultRouter()
 router.register("venues", views.VenueViewSet)
 # TODO: speakers, events, tracks, sessions, registrations
 router.register("speakers", views.SpeakerViewSet)
+router.register("events", views.EventViewSet)
 
 urlpatterns = router.urls

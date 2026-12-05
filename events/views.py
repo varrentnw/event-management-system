@@ -1,8 +1,8 @@
 from rest_framework import viewsets
 from .exceptions import Conflict
-from .models import Venue, Speaker
+from .models import Venue, Speaker, Event
 from .permissions import IsOwnerOrStaffOrReadOnly
-from .serializers import VenueSerializer, SpeakerSerializer
+from .serializers import VenueSerializer, SpeakerSerializer, EventSerializer
 
 
 class VenueViewSet(viewsets.ModelViewSet):
@@ -41,5 +41,13 @@ class SpeakerViewSet(viewsets.ModelViewSet):
                 "This speaker has sessions; remove them first.", code="protected"
             )
         instance.delete()
+
+    # TODO(Phase 3): perform_update()
+
+class EventViewSet(viewsets.ModelViewSet):
+    queryset = Event.objects.select_related("venue", "organizer")
+    serializer_class = EventSerializer
+    permission_classes = [IsOwnerOrStaffOrReadOnly]
+    owner_field = "organizer"
 
     # TODO(Phase 3): perform_update()

@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import Venue, Speaker
+from .models import Venue, Speaker, Event
 
 
 class VenueSerializer(serializers.ModelSerializer):
@@ -20,8 +20,6 @@ class VenueSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
 
-
-# TODO(Speaker): like Venue.
 class SpeakerSerializer(serializers.ModelSerializer):
     created_by = serializers.SlugRelatedField(slug_field="username", read_only=True)
 
@@ -36,8 +34,30 @@ class SpeakerSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
 
-# TODO(Event): like Venue, with the owner in `organizer`. Add validate() for
-# "end after start" (see the bookings side example in the guide).
+class EventSerializer(serializers.ModelSerializer):
+    organizer = serializers.SlugRelatedField(slug_field="username", read_only=True)
+
+    class Meta:
+        model = Event
+        fields = [
+            "id",
+            "description",
+            "status",
+            "start",
+            "end",
+            "capacity",
+            "organizer",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate(self, attrs):
+        start = attrs.get("start", getattr(self.instance, "start", None))
+        end = attrs.get("end", getattr(self.instance, "end", None))
+        if end <= start:
+            raise serializers.ValidationError(
+                {"end": "An event must end after it starts."}
+            )
 
 # TODO(Track): `event` is writable on create. Check that the logged-in user
 # organizes that event (validate_event(); see the side example). Give the

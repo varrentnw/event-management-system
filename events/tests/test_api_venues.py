@@ -80,29 +80,37 @@ def test_capacity_must_be_at_least_one(api_as, user):
 
 
 @pytest.mark.parametrize(
-    ("who", "expected"),
-    [("user", 200), ("other_user", 403), ("staff_user", 200)],
+    ("who", "expected_status", "expected_capacity"),
+    [("user", 200, 250), ("other_user", 403, 300), ("staff_user", 200, 250)],
 )
-def test_only_the_owner_or_staff_can_update(request, api_as, venue, who, expected):
+def test_only_the_owner_or_staff_can_update(
+    request, api_as, venue, who, expected_status, expected_capacity
+):
     # request.getfixturevalue() turns a fixture's name into its value, so one
     # test can run as each user. `venue` belongs to `user` (alice).
     client = api_as(request.getfixturevalue(who))
 
     response = client.patch(venue_url(venue), {"capacity": 250})
 
-    assert response.status_code == expected
+    assert response.status_code == expected_status
+    venue.refresh_from_db()
+    assert venue.capacity == expected_capacity
 
-
-@pytest.mark.parametrize(("who", "expected"), [("user", 403), ("staff_user", 200)])
+@pytest.mark.parametrize(
+    ("who", "expected_status", "expected_capacity"),
+    [("user", 403, 300), ("other_user", 403, 300), ("staff_user", 200, 250)],
+)
 def test_only_staff_can_update_an_ownerless_venue(
-    request, api_as, venue, who, expected
+    request, api_as, venue, who, expected_status, expected_capacity
 ):
     Venue.objects.filter(id=venue.id).update(created_by=None)
     client = api_as(request.getfixturevalue(who))
 
     response = client.patch(venue_url(venue), {"capacity": 250})
 
-    assert response.status_code == expected
+    assert response.status_code == expected_status
+    venue.refresh_from_db()
+    assert venue.capacity == expected_capacity
 
 
 # Deleting
