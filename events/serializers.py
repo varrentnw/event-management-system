@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import Venue, Speaker, Event
+from .models import Venue, Speaker, Event, Registration
 
 
 class VenueSerializer(serializers.ModelSerializer):
@@ -20,6 +20,7 @@ class VenueSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
 
+
 class SpeakerSerializer(serializers.ModelSerializer):
     created_by = serializers.SlugRelatedField(slug_field="username", read_only=True)
 
@@ -34,6 +35,7 @@ class SpeakerSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
 
+
 class EventSerializer(serializers.ModelSerializer):
     organizer = serializers.SlugRelatedField(slug_field="username", read_only=True)
 
@@ -41,10 +43,12 @@ class EventSerializer(serializers.ModelSerializer):
         model = Event
         fields = [
             "id",
+            "name",
             "description",
             "status",
             "start",
             "end",
+            "venue",
             "capacity",
             "organizer",
             "created_at",
@@ -58,6 +62,8 @@ class EventSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"end": "An event must end after it starts."}
             )
+        return attrs
+
 
 # TODO(Track): `event` is writable on create. Check that the logged-in user
 # organizes that event (validate_event(); see the side example). Give the
@@ -68,3 +74,10 @@ class EventSerializer(serializers.ModelSerializer):
 
 # TODO(Registration): `attendee` read-only, set by the view. Phase 3 adds the
 # capacity, status and start-time rules in services.py.
+
+
+class RegistrationSerializer(serializers.ModelSerializer):
+    attendee = serializers.SlugRelatedField(slug_field="username", read_only=True)
+    class Meta:
+        model = Registration
+        fields = ["id", "event", "attendee", "registered_at"]

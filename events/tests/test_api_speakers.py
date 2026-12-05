@@ -124,8 +124,10 @@ def test_speaker_with_sessions_cannot_be_deleted(
 ):
     session = make_session(at("09:00"), at("10:00"))
     session.speakers.add(speaker)
+
     response = api_as(user).delete(speaker_url(speaker))
 
     assert response.status_code == 409
     assert response.json()["code"] == "protected"
     assert Speaker.objects.filter(id=speaker.id).exists()
+    assert speaker in session.speakers.all()

@@ -27,3 +27,21 @@ class IsOwnerOrStaffOrReadOnly(permissions.BasePermission):
             return True
         # Compare users, not ids: an ownerless record's owner is None.
         return attrgetter(view.owner_field)(obj) == request.user
+
+
+class IsOwnerOrStaff(permissions.BasePermission):
+    """Only a record's owner, or staff, may use the view, even to read.
+
+    For views that are private to the owner, such as an event's attendee list.
+    The view names the owner in `owner_field`, as for IsOwnerOrStaffOrReadOnly.
+    """
+
+    def has_permission(self, request, view):
+        # No exception for reads: anonymous users are turned away (401).
+        return request.user.is_authenticated
+
+    def has_object_permission(self, request, view, obj):
+        # Checked for every method, GET included.
+        if request.user.is_staff:
+            return True
+        return attrgetter(view.owner_field)(obj) == request.user

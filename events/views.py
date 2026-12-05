@@ -1,8 +1,9 @@
 from rest_framework import viewsets
 from .exceptions import Conflict
 from .models import Venue, Speaker, Event
-from .permissions import IsOwnerOrStaffOrReadOnly
-from .serializers import VenueSerializer, SpeakerSerializer, EventSerializer
+from .permissions import IsOwnerOrStaffOrReadOnly, IsOwnerOrStaff
+from .serializers import VenueSerializer, SpeakerSerializer, EventSerializer, RegistrationSerializer
+from rest_framework.decorators import action
 
 
 class VenueViewSet(viewsets.ModelViewSet):
@@ -26,6 +27,7 @@ class VenueViewSet(viewsets.ModelViewSet):
 # TODO: SpeakerViewSet, EventViewSet (+ the attendees action), TrackViewSet,
 # SessionViewSet, RegistrationViewSet.
 
+
 class SpeakerViewSet(viewsets.ModelViewSet):
     queryset = Speaker.objects.select_related("created_by")
     serializer_class = SpeakerSerializer
@@ -44,6 +46,7 @@ class SpeakerViewSet(viewsets.ModelViewSet):
 
     # TODO(Phase 3): perform_update()
 
+
 class EventViewSet(viewsets.ModelViewSet):
     queryset = Event.objects.select_related("venue", "organizer")
     serializer_class = EventSerializer
@@ -51,3 +54,13 @@ class EventViewSet(viewsets.ModelViewSet):
     owner_field = "organizer"
 
     # TODO(Phase 3): perform_update()
+
+    @action(detail=True, permission_classes=[IsOwnerOrStaff])
+    def attendees(self, request, pk=None):
+        event = self.get_object()
+        page = self.paginate_queryset(event.registrations.select_related("attendee"))
+        serializer = RegistrationSerializer(page, many=True)
+        return self.get_paginated_response(serializer.data)
+
+    def perform_create(self, serializer):
+        serializer.save(organizer=self.request.user)

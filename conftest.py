@@ -34,6 +34,7 @@ def venue(user):
         name="Main Hall", location="Jakarta", capacity=300, created_by=user
     )
 
+
 @pytest.fixture
 def speaker(user):
     return Speaker.objects.create(
@@ -79,10 +80,12 @@ def make_session(track):
 
     return make
 
+
 @pytest.fixture
 def api():
     """An API client with nobody logged in."""
     return APIClient()
+
 
 @pytest.fixture
 def other_user(django_user_model):
@@ -110,6 +113,7 @@ def api_as():
         return client
 
     return make
+
 
 @pytest.fixture(autouse=True)
 def fast_password_hashing(settings):
