@@ -2,6 +2,7 @@ import datetime as dt
 
 import pytest
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from events.models import Event, Session, Track, Venue
 
@@ -71,3 +72,9 @@ def make_session(track):
         return Session.objects.create(title=title, track=track, start=start, end=end)
 
     return make
+
+
+@pytest.fixture
+def api():
+    """An API client with nobody logged in."""
+    return APIClient()
