@@ -78,3 +78,30 @@ def make_session(track):
 def api():
     """An API client with nobody logged in."""
     return APIClient()
+
+@pytest.fixture
+def other_user(django_user_model):
+    return django_user_model.objects.create_user(username="bob", password="pw")
+
+
+@pytest.fixture
+def staff_user(django_user_model):
+    return django_user_model.objects.create_user(
+        username="sam", password="pw", is_staff=True
+    )
+
+
+@pytest.fixture
+def api_as():
+    """Return a function that gives an API client logged in as `user`.
+
+    force_authenticate() skips the token step, so tests that use it are about
+    permissions; test_api_auth.py and the venue tests cover real tokens.
+    """
+
+    def make(user):
+        client = APIClient()
+        client.force_authenticate(user)
+        return client
+
+    return make
