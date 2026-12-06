@@ -1,6 +1,16 @@
-import pytest
+import datetime as dt  # noqa: F401
+from datetime import timedelta
 
-from events.models import Venue
+import pytest
+from django.utils import timezone
+
+from events.exceptions import (  # noqa: F401
+    CAPACITY_BELOW_REGISTRATIONS,
+    EVENT_OVER_VENUE,
+    SESSIONS_OUTSIDE_EVENT,
+    VENUE_BELOW_EVENTS,
+)
+from events.models import Event, EventStatus, Registration, Venue  # noqa: F401
 
 pytestmark = pytest.mark.django_db
 
@@ -130,3 +140,33 @@ def test_venue_with_events_cannot_be_deleted(api_as, user, venue, event):
     assert response.status_code == 409
     assert response.json()["code"] == "protected"
     assert Venue.objects.filter(id=venue.id).exists()
+
+
+# Sevice rules (see `service.py/update_venue()`)
+
+
+def test_a_venue_cannot_shrink_below_an_upcoming_events_capacity(
+    api_as, user, venue, event
+):
+    client = api_as(user)
+
+    at_event = client.patch(venue_url(venue), {"capacity": 100})
+    below_event = client.patch(venue_url(venue), {"capacity": 99})
+
+    assert at_event.status_code == 200
+    assert below_event.status_code == 400
+    assert below_event.json()["errors"] == {"capacity": [VENUE_BELOW_EVENTS]}
+    venue.refresh_from_db()
+    assert venue.capacity == 100
+
+
+def test_past_and_cancelled_events_dont_hold_a_venue_back(
+    api_as, user, venue, make_event
+):
+    now = timezone.now()
+    make_event(start=now - timedelta(days=2), end=now - timedelta(days=1), capacity=250)
+    make_event(status=EventStatus.CANCELLED, capacity=200)
+
+    response = api_as(user).patch(venue_url(venue), {"capacity": 50})
+
+    assert response.status_code == 200

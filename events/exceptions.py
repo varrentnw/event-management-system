@@ -28,15 +28,20 @@ class Conflict(exceptions.APIException):
     default_code = "conflict"
 
 
-# When two requests race, a database constraint can stop a write that our Python
-# check let through. Answer as the Python check would have: same status, same
-# message. An IntegrityError from a constraint missing here becomes a 500.
 TRACK_NAME_TAKEN = "This event already has a track with this name."
 SESSION_OVERLAP = "This session overlaps another session in the same track."
 ALREADY_REGISTERED = "You are already registered for this event."
 EVENT_CANCELLED = "This event has been cancelled."
 EVENT_STARTED = "Registration closed when the event started."
 EVENT_FULL = "This event is full."
+EVENT_OVER_VENUE = "An event can't have more seats than its venue."
+CAPACITY_BELOW_REGISTRATIONS = "More people are registered than this capacity allows."
+SESSIONS_OUTSIDE_EVENT = "Some sessions fall outside these times; move them first."
+VENUE_BELOW_EVENTS = "An upcoming event at this venue has more seats than this."
+
+# When two requests race, a database constraint can stop a write that our Python
+# check let through. Answer as the Python check would have: same status, same
+# message. An IntegrityError from a constraint missing here becomes a 500.
 
 CONSTRAINT_ERRORS = {
     "session_no_overlap_per_track": exceptions.ValidationError(SESSION_OVERLAP),
