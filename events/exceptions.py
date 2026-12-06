@@ -31,15 +31,19 @@ class Conflict(exceptions.APIException):
 # When two requests race, a database constraint can stop a write that our Python
 # check let through. Answer as the Python check would have: same status, same
 # message. An IntegrityError from a constraint missing here becomes a 500.
+TRACK_NAME_TAKEN = "This event already has a track with this name."
+OVERLAP_SESSION = "This session overlaps another session in the same track."
+ALREADY_REGISTERED = "You are already registered for this event."
+
 CONSTRAINT_ERRORS = {
     "session_no_overlap_per_track": exceptions.ValidationError(
-        "This session overlaps another session in the same track."
+        OVERLAP_SESSION
     ),
     "track_name_unique_per_event": exceptions.ValidationError(
-        "This track name already exists in the event."
+        TRACK_NAME_TAKEN, code="non_unique_track"
     ),
     "registration_attendees_unique_per_event": Conflict(
-        "You are already registered for this event.", code="already_registered"
+        ALREADY_REGISTERED, code="already_registered"
     ),
 }
 

@@ -1,9 +1,11 @@
 from rest_framework import viewsets
 from .exceptions import Conflict
-from .models import Venue, Speaker, Event
+from .models import Venue, Speaker, Event, Track
 from .permissions import IsOwnerOrStaffOrReadOnly, IsOwnerOrStaff
-from .serializers import VenueSerializer, SpeakerSerializer, EventSerializer, RegistrationSerializer
+from .serializers import VenueSerializer, SpeakerSerializer, EventSerializer, RegistrationSerializer, TrackSerializer
 from rest_framework.decorators import action
+from django_filters.rest_framework import DjangoFilterBackend
+from django.db import transaction
 
 
 class VenueViewSet(viewsets.ModelViewSet):
@@ -64,3 +66,19 @@ class EventViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(organizer=self.request.user)
+
+class TrackViewSet(viewsets.ModelViewSet):
+    queryset = Track.objects.select_related("event__organizer")
+    serializer_class = TrackSerializer
+    permission_classes = [IsOwnerOrStaffOrReadOnly]
+    owner_field = "event.organizer"
+    filter_backends = [DjangoFilterBackend]
+    filterset_fields = ["event"]
+
+    def perform_create(self, serializer):
+        with transaction.atomic():
+            serializer.save()
+
+    def perform_update(self, serializer):
+        with transaction.atomic():
+            serializer.save()

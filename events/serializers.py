@@ -1,7 +1,10 @@
 from rest_framework import serializers
 
-from .models import Venue, Speaker, Event, Registration
+from .models import Venue, Speaker, Event, Registration, Track, Session
+from rest_framework.validators import UniqueTogetherValidator
+from rest_framework.exceptions import PermissionDenied
 
+from .exceptions import TRACK_NAME_TAKEN
 
 class VenueSerializer(serializers.ModelSerializer):
     # Shown as a username; read-only, because the view sets it from the
@@ -65,16 +68,37 @@ class EventSerializer(serializers.ModelSerializer):
         return attrs
 
 
-# TODO(Track): `event` is writable on create. Check that the logged-in user
-# organizes that event (validate_event(); see the side example). Give the
-# unique-name validator a clear message.
+class TrackSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Track
+        fields = [
+            "id",
+            "name",
+            "event",
+            "created_at",
+            "updated_at"
+        ]
+        validators = [
+            UniqueTogetherValidator(
+                queryset=Track.objects.all(),
+                fields=["name", "event"],
+                message=TRACK_NAME_TAKEN
+            )
+        ]
+
+
+    def validate_event(self, event):
+        user = self.context["request"].user
+        if event.organizer != user and not user.is_staff:
+            raise PermissionDenied("You don't manage this event.")
+
+        if self.instance is not None and event != self.instance.event:
+            raise serializers.ValidationError("A track must stay within its original event.")
+        return event
+
 
 # TODO(Session): like Track, through `track`. validate(): end after start, then
 # no overlap within the track (the scratch example from the design session).
-
-# TODO(Registration): `attendee` read-only, set by the view. Phase 3 adds the
-# capacity, status and start-time rules in services.py.
-
 
 class RegistrationSerializer(serializers.ModelSerializer):
     attendee = serializers.SlugRelatedField(slug_field="username", read_only=True)
