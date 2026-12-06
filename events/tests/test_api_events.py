@@ -105,21 +105,20 @@ def test_status_must_be_a_known_value(api_as, user, new_event):
 
 # End after start
 
+
 def test_end_must_be_after_start(api_as, user, new_event, at):
     response = api_as(user).post(EVENTS, new_event(start=at("10:00"), end=at("09:00")))
 
     assert response.status_code == 400
-    assert response.json()["errors"] == {
-        "end": ['An event must end after it starts.']
-    }
+    assert response.json()["errors"] == {"end": ["An event must end after it starts."]}
+
 
 def test_end_equal_to_start_is_rejected(api_as, user, new_event, at):
     response = api_as(user).post(EVENTS, new_event(start=at("09:00"), end=at("09:00")))
 
     assert response.status_code == 400
-    assert response.json()["errors"] == {
-        "end": ['An event must end after it starts.']
-    }
+    assert response.json()["errors"] == {"end": ["An event must end after it starts."]}
+
 
 def test_patching_only_the_end_checks_it_against_the_saved_start(
     api_as, user, event, at

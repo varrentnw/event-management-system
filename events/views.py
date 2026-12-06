@@ -1,11 +1,20 @@
-from rest_framework import viewsets
-from .exceptions import Conflict
-from .models import Venue, Speaker, Event, Track
-from .permissions import IsOwnerOrStaffOrReadOnly, IsOwnerOrStaff
-from .serializers import VenueSerializer, SpeakerSerializer, EventSerializer, RegistrationSerializer, TrackSerializer
-from rest_framework.decorators import action
-from django_filters.rest_framework import DjangoFilterBackend
 from django.db import transaction
+from django_filters.rest_framework import DjangoFilterBackend
+from rest_framework import viewsets
+from rest_framework.decorators import action
+
+from .exceptions import Conflict
+from .filters import SessionFilter
+from .models import Event, Session, Speaker, Track, Venue
+from .permissions import IsOwnerOrStaff, IsOwnerOrStaffOrReadOnly
+from .serializers import (
+    EventSerializer,
+    RegistrationSerializer,
+    SessionSerializer,
+    SpeakerSerializer,
+    TrackSerializer,
+    VenueSerializer,
+)
 
 
 class VenueViewSet(viewsets.ModelViewSet):
@@ -67,6 +76,7 @@ class EventViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         serializer.save(organizer=self.request.user)
 
+
 class TrackViewSet(viewsets.ModelViewSet):
     queryset = Track.objects.select_related("event__organizer")
     serializer_class = TrackSerializer
@@ -82,3 +92,14 @@ class TrackViewSet(viewsets.ModelViewSet):
     def perform_update(self, serializer):
         with transaction.atomic():
             serializer.save()
+
+
+class SessionViewSet(viewsets.ModelViewSet):
+    queryset = Session.objects.select_related(
+        "track__event__organizer"
+    ).prefetch_related("speakers")
+    serializer_class = SessionSerializer
+    permission_classes = [IsOwnerOrStaffOrReadOnly]
+    owner_field = "track.event.organizer"
+    filter_backends = [DjangoFilterBackend]
+    filterset_class = SessionFilter

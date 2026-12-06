@@ -96,6 +96,7 @@ def test_only_the_owner_or_staff_can_update(
     venue.refresh_from_db()
     assert venue.capacity == expected_capacity
 
+
 @pytest.mark.parametrize(
     ("who", "expected_status", "expected_capacity"),
     [("user", 403, 300), ("other_user", 403, 300), ("staff_user", 200, 250)],

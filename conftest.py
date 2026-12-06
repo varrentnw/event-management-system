@@ -4,7 +4,7 @@ import pytest
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from events.models import Event, Session, Track, Venue, Speaker
+from events.models import Event, Session, Speaker, Track, Venue
 
 
 @pytest.fixture

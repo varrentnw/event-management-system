@@ -1,10 +1,10 @@
 from rest_framework import serializers
-
-from .models import Venue, Speaker, Event, Registration, Track, Session
-from rest_framework.validators import UniqueTogetherValidator
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.validators import UniqueTogetherValidator
 
-from .exceptions import TRACK_NAME_TAKEN
+from .exceptions import SESSION_OVERLAP, TRACK_NAME_TAKEN
+from .models import Event, Registration, Session, Speaker, Track, Venue
+
 
 class VenueSerializer(serializers.ModelSerializer):
     # Shown as a username; read-only, because the view sets it from the
@@ -68,24 +68,20 @@ class EventSerializer(serializers.ModelSerializer):
         return attrs
 
 
+# TODO(Track): `event` is writable on create. Check that the logged-in user
+# organizes that event (validate_event(); see the side example). Give the
+# unique-name validator a clear message.
 class TrackSerializer(serializers.ModelSerializer):
     class Meta:
         model = Track
-        fields = [
-            "id",
-            "name",
-            "event",
-            "created_at",
-            "updated_at"
-        ]
+        fields = ["id", "name", "event", "created_at", "updated_at"]
         validators = [
             UniqueTogetherValidator(
                 queryset=Track.objects.all(),
                 fields=["name", "event"],
-                message=TRACK_NAME_TAKEN
+                message=TRACK_NAME_TAKEN,
             )
         ]
-
 
     def validate_event(self, event):
         user = self.context["request"].user
@@ -93,15 +89,52 @@ class TrackSerializer(serializers.ModelSerializer):
             raise PermissionDenied("You don't manage this event.")
 
         if self.instance is not None and event != self.instance.event:
-            raise serializers.ValidationError("A track must stay within its original event.")
+            raise serializers.ValidationError(
+                "A track must stay within its original event."
+            )
         return event
 
 
-# TODO(Session): like Track, through `track`. validate(): end after start, then
-# no overlap within the track (the scratch example from the design session).
+class SessionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Session
+        fields = [
+            "id",
+            "title",
+            "description",
+            "start",
+            "end",
+            "track",
+            "speakers",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate(self, attrs):
+        start = attrs.get("start", getattr(self.instance, "start", None))
+        end = attrs.get("end", getattr(self.instance, "end", None))
+        track = attrs.get("track", getattr(self.instance, "track", None))
+        if end <= start:
+            raise serializers.ValidationError(
+                {"end": "A session must end after it starts."}
+            )
+        clashes = Session.objects.filter(track=track, start__lt=end, end__gt=start)
+        if self.instance is not None:
+            clashes = clashes.exclude(pk=self.instance.pk)
+        if clashes.exists():
+            raise serializers.ValidationError(SESSION_OVERLAP, code="overlap")
+        return attrs
+
+    def validate_track(self, track):
+        user = self.context["request"].user
+        if track.event.organizer != user and not user.is_staff:
+            raise PermissionDenied("You don't manage this event.")
+        return track
+
 
 class RegistrationSerializer(serializers.ModelSerializer):
     attendee = serializers.SlugRelatedField(slug_field="username", read_only=True)
+
     class Meta:
         model = Registration
         fields = ["id", "event", "attendee", "registered_at"]

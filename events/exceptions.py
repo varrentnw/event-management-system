@@ -32,13 +32,11 @@ class Conflict(exceptions.APIException):
 # check let through. Answer as the Python check would have: same status, same
 # message. An IntegrityError from a constraint missing here becomes a 500.
 TRACK_NAME_TAKEN = "This event already has a track with this name."
-OVERLAP_SESSION = "This session overlaps another session in the same track."
+SESSION_OVERLAP = "This session overlaps another session in the same track."
 ALREADY_REGISTERED = "You are already registered for this event."
 
 CONSTRAINT_ERRORS = {
-    "session_no_overlap_per_track": exceptions.ValidationError(
-        OVERLAP_SESSION
-    ),
+    "session_no_overlap_per_track": exceptions.ValidationError(SESSION_OVERLAP),
     "track_name_unique_per_event": exceptions.ValidationError(
         TRACK_NAME_TAKEN, code="non_unique_track"
     ),

@@ -102,6 +102,7 @@ def test_only_the_organizer_or_staff_can_add_a_track(
     if request.status_code == 403:
         assert not Track.objects.filter(name="Web").exists()
 
+
 @pytest.mark.parametrize(("who", "expected"), [("user", 403), ("staff_user", 201)])
 def test_only_staff_can_add_a_track_to_an_ownerless_event(
     request, api_as, event, who, expected
@@ -117,19 +118,24 @@ def test_only_staff_can_add_a_track_to_an_ownerless_event(
     if response.status_code == 403:
         assert not Track.objects.filter(name="Web").exists()
 
+
 def test_a_track_cannot_move_to_another_event(api_as, user, track, make_event):
     other = make_event(name="Other")
     original = track.event
     response = api_as(user).patch(track_url(track), {"event": other.id})
 
     assert response.status_code == 400
-    assert response.json()["errors"] == {"event": ["A track must stay within its original event."]}
+    assert response.json()["errors"] == {
+        "event": ["A track must stay within its original event."]
+    }
     track.refresh_from_db()
     assert track.event == original
 
 
 def test_sending_the_same_event_again_is_allowed(api_as, user, track):
-    response = api_as(user).patch(track_url(track), {"name": "Renamed", "event":track.event.id})
+    response = api_as(user).patch(
+        track_url(track), {"name": "Renamed", "event": track.event.id}
+    )
 
     assert response.status_code == 200
     track.refresh_from_db()
