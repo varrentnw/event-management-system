@@ -67,6 +67,7 @@ class EventSerializer(serializers.ModelSerializer):
             )
         return attrs
 
+
 class TrackSerializer(serializers.ModelSerializer):
     class Meta:
         model = Track

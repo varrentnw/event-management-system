@@ -1,11 +1,12 @@
 from django.db import transaction
 from django_filters.rest_framework import DjangoFilterBackend
-from rest_framework import viewsets, permissions, mixins
+from rest_framework import mixins, permissions, viewsets
 from rest_framework.decorators import action
 
+from . import services
 from .exceptions import Conflict
 from .filters import SessionFilter
-from .models import Event, Session, Speaker, Track, Venue, Registration
+from .models import Event, Registration, Session, Speaker, Track, Venue
 from .permissions import IsOwnerOrStaff, IsOwnerOrStaffOrReadOnly
 from .serializers import (
     EventSerializer,
@@ -33,7 +34,6 @@ class VenueViewSet(viewsets.ModelViewSet):
 
     # TODO(Phase 3): perform_update() calls a services.py function that locks
     # the venue and refuses a capacity below any of its events' capacities.
-
 
 
 class SpeakerViewSet(viewsets.ModelViewSet):
@@ -101,6 +101,7 @@ class SessionViewSet(viewsets.ModelViewSet):
     filter_backends = [DjangoFilterBackend]
     filterset_class = SessionFilter
 
+
 class RegistrationViewSet(
     mixins.CreateModelMixin,
     mixins.ListModelMixin,
@@ -129,7 +130,6 @@ class RegistrationViewSet(
         )
 
     def perform_create(self, serializer):
-        # TODO(Phase 3): call services.register(), which locks the event and
-        # checks its status, start time and capacity.
-        with transaction.atomic():
-            serializer.save(attendee=self.request.user)
+        serializer.instance = services.register(
+            self.request.user, serializer.validated_data["event"]
+        )

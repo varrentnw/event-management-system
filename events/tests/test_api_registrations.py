@@ -1,7 +1,19 @@
-import pytest
+from datetime import timedelta
 
-from events.exceptions import ALREADY_REGISTERED
-from events.models import Registration
+import pytest
+from django.db import IntegrityError, transaction
+from django.utils import timezone
+
+from events.exceptions import (
+    ALREADY_REGISTERED,
+    EVENT_CANCELLED,
+    EVENT_FULL,
+    EVENT_STARTED,
+    Conflict,
+    api_exception_handler,
+)
+from events.models import Event, EventStatus, Registration
+from events.services import register
 
 pytestmark = pytest.mark.django_db
 
@@ -137,32 +149,88 @@ def test_registrations_cannot_be_edited(api_as, user, event, method):
     assert response.status_code == 405
 
 
-# Phase 3: the registration rules. Yours to write, test-first, before
-# services.register() exists. Delete each skip mark as you go.
+# Registration rules
 
 
-@pytest.mark.skip(reason="TODO(Phase 3): write test-first")
 def test_registering_for_a_cancelled_event_is_a_409(api_as, user, make_event):
-    """make_event(status=EventStatus.CANCELLED), then POST: 409 with a code of
-    your choosing (e.g. "event_cancelled"), and no registration saved."""
+    event = make_event(status=EventStatus.CANCELLED)
+
+    response = api_as(user).post(REGISTRATIONS, {"event": event.id})
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "event_cancelled"
+    assert response.json()["detail"] == EVENT_CANCELLED
+    assert not Registration.objects.exists()
 
 
-@pytest.mark.skip(reason="TODO(Phase 3): write test-first")
 def test_registering_once_the_event_has_started_is_a_409(api_as, user, make_event):
-    """An event that started an hour ago and ends an hour from now (use
-    timezone.now(), not at(), which is 30 days ahead): 409, nothing saved."""
+    now = timezone.now()
+    event = make_event(start=now - timedelta(hours=1), end=now + timedelta(hours=1))
+
+    response = api_as(user).post(REGISTRATIONS, {"event": event.id})
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "event_started"
+    assert response.json()["detail"] == EVENT_STARTED
+    assert not Registration.objects.exists()
 
 
-@pytest.mark.skip(reason="TODO(Phase 3): write test-first")
 def test_the_last_seat_can_be_taken_but_not_one_more(
     api_as, user, other_user, make_event
 ):
-    """make_event(capacity=1): alice's POST is a 201, bob's is a 409 (e.g.
-    code "event_full"). The boundary: exactly capacity is allowed."""
+    event = make_event(capacity=1)
+
+    first = api_as(user).post(REGISTRATIONS, {"event": event.id})
+    second = api_as(other_user).post(REGISTRATIONS, {"event": event.id})
+
+    assert first.status_code == 201
+    assert second.status_code == 409
+    assert second.json()["code"] == "event_full"
+    assert second.json()["detail"] == EVENT_FULL
+    assert Registration.objects.filter(event=event).count() == 1
 
 
-@pytest.mark.skip(reason="TODO(Phase 3): write test-first")
-def test_a_duplicate_gets_the_same_answer_both_ways(api_as, user, event):
-    """Once services.register() checks for duplicates itself: compare its 409
-    with the handler's answer to the IntegrityError, as in the Track and
-    Session both-ways tests."""
+def test_a_duplicate_gets_the_same_answer_both_ways(user, event):
+
+    Registration.objects.create(attendee=user, event=event)
+
+    with pytest.raises(Conflict) as excinfo:
+        register(user, event)
+
+    by_python = api_exception_handler(excinfo.value, context={})
+
+    with pytest.raises(IntegrityError) as excinfo, transaction.atomic():
+        Registration.objects.create(attendee=user, event=event)
+    by_database = api_exception_handler(excinfo.value, context={})
+
+    assert by_database.status_code == by_python.status_code == 409
+    assert by_database.data == by_python.data
+
+
+def test_register_checks_the_locked_row_not_the_object_it_was_given(user, event):
+    # Cancel the event in the database only. update() sends SQL without
+    # touching the Python object, which still says "scheduled": like an event
+    # the view loaded just before someone else cancelled it.
+    Event.objects.filter(pk=event.pk).update(status=EventStatus.CANCELLED)
+    assert event.status == EventStatus.SCHEDULED
+
+    with pytest.raises(Conflict) as excinfo:
+        register(user, event)
+
+    assert excinfo.value.get_codes() == "event_cancelled"
+    assert not Registration.objects.exists()
+
+def test_registering_twice_for_a_full_event_says_already_registered(
+    api_as, user, make_event
+):
+    # Both rules fail here. Alice holds the only seat, so "full" would tell her
+    # there's no seat for her; "already registered" is the true answer.
+    event = make_event(capacity=1)
+    Registration.objects.create(attendee=user, event=event)
+
+    response = api_as(user).post(REGISTRATIONS, {"event": event.id})
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "already_registered"
+    assert response.json()["detail"] == ALREADY_REGISTERED
+    assert Registration.objects.filter(event=event).count() == 1

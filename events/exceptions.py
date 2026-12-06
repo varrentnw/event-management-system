@@ -34,6 +34,9 @@ class Conflict(exceptions.APIException):
 TRACK_NAME_TAKEN = "This event already has a track with this name."
 SESSION_OVERLAP = "This session overlaps another session in the same track."
 ALREADY_REGISTERED = "You are already registered for this event."
+EVENT_CANCELLED = "This event has been cancelled."
+EVENT_STARTED = "Registration closed when the event started."
+EVENT_FULL = "This event is full."
 
 CONSTRAINT_ERRORS = {
     "session_no_overlap_per_track": exceptions.ValidationError(SESSION_OVERLAP),
