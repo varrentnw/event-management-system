@@ -220,6 +220,7 @@ def test_register_checks_the_locked_row_not_the_object_it_was_given(user, event)
     assert excinfo.value.get_codes() == "event_cancelled"
     assert not Registration.objects.exists()
 
+
 def test_registering_twice_for_a_full_event_says_already_registered(
     api_as, user, make_event
 ):
