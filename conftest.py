@@ -2,8 +2,9 @@ import datetime as dt
 
 import pytest
 from django.utils import timezone
+from rest_framework.test import APIClient
 
-from events.models import Event, Session, Track, Venue
+from events.models import Event, Session, Speaker, Track, Venue
 
 
 @pytest.fixture
@@ -31,6 +32,13 @@ def user(django_user_model):
 def venue(user):
     return Venue.objects.create(
         name="Main Hall", location="Jakarta", capacity=300, created_by=user
+    )
+
+
+@pytest.fixture
+def speaker(user):
+    return Speaker.objects.create(
+        name="John Doe", organization="Company LLC", created_by=user
     )
 
 
@@ -71,3 +79,43 @@ def make_session(track):
         return Session.objects.create(title=title, track=track, start=start, end=end)
 
     return make
+
+
+@pytest.fixture
+def api():
+    """An API client with nobody logged in."""
+    return APIClient()
+
+
+@pytest.fixture
+def other_user(django_user_model):
+    return django_user_model.objects.create_user(username="bob", password="pw")
+
+
+@pytest.fixture
+def staff_user(django_user_model):
+    return django_user_model.objects.create_user(
+        username="sam", password="pw", is_staff=True
+    )
+
+
+@pytest.fixture
+def api_as():
+    """Return a function that gives an API client logged in as `user`.
+
+    force_authenticate() skips the token step, so tests that use it are about
+    permissions; test_api_auth.py and the venue tests cover real tokens.
+    """
+
+    def make(user):
+        client = APIClient()
+        client.force_authenticate(user)
+        return client
+
+    return make
+
+
+@pytest.fixture(autouse=True)
+def fast_password_hashing(settings):
+    """Hash test passwords with a fast hasher. Real hashers are slow on purpose."""
+    settings.PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]

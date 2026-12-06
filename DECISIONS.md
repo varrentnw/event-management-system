@@ -81,7 +81,7 @@ Each entry says what was decided, why, and what it costs.
 
 ## Staff can reassign records whose owner was deleted
 
-**Decision:** `Event.organizer`, `Venue.created_by` and `Speaker.created_by` are nullable and use `SET_NULL`. When an owner deletes their account, their records stay, without an owner. Only staff can edit an ownerless record, and staff can give it a new owner.
+**Decision:** `Event.organizer`, `Venue.created_by` and `Speaker.created_by` are nullable and use `SET_NULL`. When an owner deletes their account, their records stay, without an owner. Only staff can edit an ownerless record, and staff can give it a new owner. "Staff do this in the admin: the API never takes an owner from the request body."
 
 **Why:** Keep existing records: attendees registered for an event shouldn't lose it because its organizer deleted their account.
 
@@ -202,8 +202,84 @@ The lock closes the race for one line per write path: whichever request comes se
 
 ## pytest and pytest-django for tests
 
-**Decision:** Tests run with pytest and pytest-django rather than Django's built-in test runner. Shared fixtures live in `conftest.py`, including factory fixtures (`make_event`, `make_session`) and `at()`, which turns "09:30" into a time on a day 30 days ahead. Constraint tests use values exactly at each rule's line: a capacity of 0, an end equal to the start, a session starting the minute another ends.
+**Decision:** Tests run with pytest and pytest-django rather than Django's built-in test runner. Shared fixtures live in `conftest.py`, including factory fixtures (`make_event`, `make_session`) and `at()`, which turns "09:30" into a time on a day 30 days ahead. Constraint tests use values exactly at each rule's line: a capacity of 0, an end equal to the start, a session starting the minute another ends. Tests hash passwords with Django's MD5 hasher, through an autouse fixture in conftest.py. The real hasher takes about 0.13 s per password on purpose, which made the suite take 4.3 s instead of 0.7 s; test passwords are throwaway, and the real settings are untouched.
 
 **Why:** pytest tests are plain functions with plain `assert`s. Fixtures build test data on demand and build on each other (a session needs a track, which needs an event, which needs a venue), `parametrize` runs one test over many inputs, and `pytest.raises(..., match=...)` checks *which* constraint failed. pytest-django gives each test database access inside a transaction that's rolled back afterwards, and ready-made fixtures such as `admin_client`; version 4.14 supports Django 5.2 and Python 3.13. Values at the line are the only ones that tell the right rule from a near miss: a capacity of -1 is already rejected by `PositiveIntegerField`'s own `>= 0` check, so only 0 proves our constraint exists, and only an end equal to the start tells `>` from `>=`.
 
 **Trade-off:** Two more development dependencies, and the tests need PostgreSQL running: the exclusion constraint and `btree_gist` are PostgreSQL-only, and the test database must be built from the migrations, since `--nomigrations` would skip the extension.
+
+## API validation lives in the serializers
+
+**Decision:** Each serializer checks its model's rules within one row in `validate()`: an event or session ends after it starts, and a session doesn't overlap another in its track. Field rules come from the model automatically: `ModelSerializer` turns `max_length`, `MinValueValidator(1)` and `choices` into field checks, and the track-name `UniqueConstraint` into a `UniqueTogetherValidator`.
+
+**Why:** DRF doesn't call the model's `full_clean()`, so a plain `ModelSerializer` sent CHECK and EXCLUDE violations straight to the database, which answered with a 500. Calling `full_clean()` from every serializer would reuse the model's rules, but needs generic code (copying the instance, skipping many-to-many fields, renaming Django's `__all__` error key) and a list of fields to skip, such as `attendee`, which the view sets only after validation. DRF itself has validated explicitly in serializers, rather than through `full_clean()`, since version 3.0.
+
+**Trade-off:** "End after start" is written three times: in `clean()` for the admin, in `validate()` for the API, and as a CHECK constraint, which is the guarantee. The overlap check in `validate()` can lose a race; the exclusion constraint then rejects the write (see "Status codes").
+
+## Status codes: 400 for input the client can fix, 409 for blocked state
+
+**Decision:**
+
+- 400 when the client can fix the request by changing what it sent: invalid fields, an end before the start, overlapping sessions, a track name already taken, a double-booked speaker, an event capacity above its venue's or below its registrations, a session outside its event's times.
+- 409 when the request is valid but the current data blocks it: the event is full, cancelled or already started; the user is already registered; other records depend on the one being deleted.
+- A rule gives the same status and message whichever layer catches it, the Python check or the database.
+
+**Why:** A client can act on the difference: 400 means "change your input", 409 means "the situation has to change first". Tying the status to the rule rather than the layer means a race, where the database catches what the Python check let through, looks the same as an ordinary clash. psycopg reports the name of the violated constraint, so the exception handler can answer with the Python check's error.
+
+**Trade-off**: Every unique or exclusion constraint that a race can reach needs an entry in the handler's CONSTRAINT_ERRORS table. Each message is one constant in events/exceptions.py, used by both the Python check and the table, and one test per constraint compares the two answers whole: status and body. An IntegrityError from any other constraint is left as a 500 on purpose: it means a Python check is missing.
+
+## Errors follow RFC 9457 Problem Details
+
+**Decision:** Every error under `/api/`, including unknown URLs and server errors, has one JSON shape, sent as `application/problem+json`: `status`, `title`, `detail` and `code`, plus `errors` (messages per field) on a 400. A custom exception handler builds it and also turns `ProtectedError` and known `IntegrityError`s into 409s and 400s. The API renders JSON only.
+
+**Why:** DRF's default has three body shapes (`{"detail": ...}`, `{"<field>": [...]}`, `{"non_field_errors": [...]}`), and Django answers unknown URLs and crashes with HTML pages, so a client would have to guess. RFC 9457 is the published standard for HTTP error bodies, so the field names aren't our invention. JSON only, because DRF's browsable API can't send a JWT; Swagger UI is the interactive interface.
+
+**Trade-off:** About 100 lines of handler code that DRF's default doesn't need, and the schema doesn't describe the error shape until we document it. The admin keeps Django's HTML error pages.
+
+## Writes that need a lock live in `events/services.py`
+
+**Decision:** Every write that must check another table under a lock goes through a plain function in `events/services.py`, such as `register(user, event)`. It opens `transaction.atomic()`, locks with `select_for_update()`, checks, and saves. Views call these functions from `perform_create()` and `perform_update()`. The functions raise DRF exceptions (`ValidationError`, `Conflict`).
+
+**Why:** Rules that share a lock sit side by side: the event-capacity rule is reached both by editing an event and by registering. The business-rule tests can call the functions directly, without HTTP. `atomic()` also contains an `IntegrityError`: without it, the error left the surrounding transaction unusable, and the next query in the test failed with `TransactionManagementError`.
+
+**Trade-off:** One more layer. Raising DRF exceptions ties the functions to DRF: a Django form, such as the admin's, treats only Django's `ValidationError` as a validation message and crashes on DRF's. Only the API calls these functions; if another caller appears, they would raise our own exceptions, and the exception handler would translate them.
+
+## Flat URLs under `/api/v1/`
+
+**Decision:** Each resource has its own route under `/api/v1/`: venues, speakers, events, tracks, sessions and registrations. Related records are found with query parameters rather than nested URLs: tracks by ?event=, and sessions by ?event=, ?track= and ?speakers=, using django-filter. Sessions reach their event through their track, so a small FilterSet names that filter event, to match tracks: filters ignore query parameters they don't know, so a mismatched name would silently return every session. `GET /registrations/` lists the logged-in user's own registrations, and `GET /events/{id}/attendees/` lists an event's attendees for its organizer or staff. Lists are paginated, 20 per page (`?page=2`). The JWT endpoints are `/api/v1/auth/token/` and `/api/v1/auth/token/refresh/`; the schema and Swagger UI are at `/api/v1/schema/` and `/api/v1/docs/`.
+
+**Why:** DRF's router builds flat routes with no extra library; nested routes need `drf-nested-routers` or hand-written paths. Versioning by URL prefix is the simplest strategy a client can see: a breaking change would get `/api/v2/` with its own router and serializers, while `/api/v1/` keeps working.
+
+**Trade-off:** DRF checks object permissions only on a record it loads, never on create. So creating a track or session needs an explicit check in the serializer that the user organizes the event named in the request body, which answers 403, like any other permission refusal. Nested URLs would need the same check, with the event taken from the URL instead.
+
+## JWT authentication with simplejwt's defaults
+
+**Decision:** The API authenticates only with JWTs (`Authorization: Bearer <access token>`), using djangorestframework-simplejwt with its default settings: access tokens last 5 minutes, refresh tokens 1 day, with no rotation and no blacklist.
+
+**Why:** The spec asks for JWT. A short-lived access token limits what a leaked one can do, and the refresh endpoint issues a new one without the password.
+
+**Trade-off:** There is no server-side logout: a refresh token stays valid until it expires, so a stolen one works for up to a day. Rotating refresh tokens and turning on simplejwt's blacklist app would close that, at the cost of a database table and a lookup on every refresh.
+
+## A speaker who is in a session can't be deleted
+
+**Decision:** Deleting a speaker who is in at least one session returns 409 Conflict with `code="protected"`. Remove the speaker from those sessions first.
+
+**Why:** Django creates the speaker–session join table itself, and its rows always cascade: deleting a speaker silently removes them from every session, including sessions in events the speaker's creator doesn't organize. This follows the rule behind `PROTECT`: a delete mustn't destroy something other people rely on.
+
+**Trade-off:** The check runs in Python, so the delete must lock the speaker row first, or a request adding the speaker to a session can slip in between the check and the delete (Phase 3). Deletes outside the API skip the check.
+
+## Tracks stay in their event; sessions can change track
+
+**Decision:** A track can't move to another event: a `PATCH` that sends a different `event` is a 400. A session can move to another track, but only to one in an event the user organizes; otherwise it's a 403. Adding a track or session to an event the user doesn't organize is also a 403, like editing someone else's. Staff can do all of these.
+
+**Why:** A track is a name within one event. Moving it would carry all its sessions into another event at once, past every rule that ties a session to its event. Moving a session to another track, like changing rooms, is ordinary rescheduling, and the overlap check runs again on the new track. The organizer check sits in the serializer (`validate_event()`, `validate_track()`) because DRF checks object permissions only on a record it loads, never on create.
+
+**Trade-off:** To move a track to another event, delete it and create it again there, which also deletes its sessions.
+
+## Someone else's registration is a 404, and registrations can't be edited
+
+**Decision:** `/api/v1/registrations/` shows only the logged-in user's own registrations. Reading or cancelling anyone else's returns 404, not 403. Registrations have no update: `PUT` and `PATCH` are a 405. To switch events, cancel and register again.
+
+**Why:** A 403 would confirm that the registration exists; a 404 reveals nothing about other people's plans. Filtering in `get_queryset()` is also the only way to keep other people's registrations out of the list, because permission classes check only a record that's loaded, never a list. A registration holds nothing editable but its event, and changing that is a new registration in all but name, so it goes through the one path that checks every registration rule.
+
+**Trade-off:** Staff can't see or cancel other people's registrations through the API; they use the admin, which can view and delete them. Organizers see who registered through the event's attendee list.
