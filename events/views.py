@@ -1,11 +1,11 @@
 from django.db import transaction
 from django_filters.rest_framework import DjangoFilterBackend
-from rest_framework import viewsets
+from rest_framework import viewsets, permissions, mixins
 from rest_framework.decorators import action
 
 from .exceptions import Conflict
 from .filters import SessionFilter
-from .models import Event, Session, Speaker, Track, Venue
+from .models import Event, Session, Speaker, Track, Venue, Registration
 from .permissions import IsOwnerOrStaff, IsOwnerOrStaffOrReadOnly
 from .serializers import (
     EventSerializer,
@@ -34,9 +34,6 @@ class VenueViewSet(viewsets.ModelViewSet):
     # TODO(Phase 3): perform_update() calls a services.py function that locks
     # the venue and refuses a capacity below any of its events' capacities.
 
-
-# TODO: SpeakerViewSet, EventViewSet (+ the attendees action), TrackViewSet,
-# SessionViewSet, RegistrationViewSet.
 
 
 class SpeakerViewSet(viewsets.ModelViewSet):
@@ -103,3 +100,36 @@ class SessionViewSet(viewsets.ModelViewSet):
     owner_field = "track.event.organizer"
     filter_backends = [DjangoFilterBackend]
     filterset_class = SessionFilter
+
+class RegistrationViewSet(
+    mixins.CreateModelMixin,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.DestroyModelMixin,
+    viewsets.GenericViewSet,
+):
+    """/api/v1/registrations/: the logged-in user's own registrations.
+
+    POST registers for an event, DELETE cancels. There is no update, so PUT
+    and PATCH are a 405.
+    """
+
+    serializer_class = RegistrationSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        # drf-spectacular calls this while building the schema, with no
+        # logged-in user, so return an empty queryset of the right model.
+        if getattr(self, "swagger_fake_view", False):
+            return Registration.objects.none()
+        # Only the logged-in user's own registrations, so anyone else's is a
+        # 404, for reading and for cancelling.
+        return Registration.objects.filter(attendee=self.request.user).select_related(
+            "attendee"
+        )
+
+    def perform_create(self, serializer):
+        # TODO(Phase 3): call services.register(), which locks the event and
+        # checks its status, start time and capacity.
+        with transaction.atomic():
+            serializer.save(attendee=self.request.user)

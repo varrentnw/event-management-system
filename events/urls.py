@@ -9,4 +9,5 @@ router.register("speakers", views.SpeakerViewSet)
 router.register("events", views.EventViewSet)
 router.register("tracks", views.TrackViewSet)
 router.register("sessions", views.SessionViewSet)
+router.register("registrations", views.RegistrationViewSet, basename="registration")
 urlpatterns = router.urls

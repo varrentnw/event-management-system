@@ -67,10 +67,6 @@ class EventSerializer(serializers.ModelSerializer):
             )
         return attrs
 
-
-# TODO(Track): `event` is writable on create. Check that the logged-in user
-# organizes that event (validate_event(); see the side example). Give the
-# unique-name validator a clear message.
 class TrackSerializer(serializers.ModelSerializer):
     class Meta:
         model = Track
