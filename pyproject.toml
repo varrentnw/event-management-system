@@ -17,6 +17,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
     "pytest-django>=4.14.0",
     "ruff>=0.17.6",
 ]
@@ -32,3 +33,17 @@ filterwarnings = ["ignore:No directory at:UserWarning"]
 
 [tool.ruff.lint]
 ignore = ["RUF012"]
+
+[tool.coverage.run]
+# Measure our own code, not the tests or the generated migrations, and count
+# both ways out of every `if` (branch coverage), not only the lines.
+branch = true
+source = ["accounts", "config", "events"]
+omit = ["*/migrations/*", "*/tests/*", "config/asgi.py", "config/wsgi.py"]
+
+[tool.coverage.report]
+# `pytest --cov` fails when total coverage drops below this.
+# Measured at 97.8% on 7 Dec 2026.
+fail_under = 95
+show_missing = true
+skip_covered = true

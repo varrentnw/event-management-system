@@ -56,4 +56,5 @@ jobs:
       # --check: fail on unformatted files instead of rewriting them.
       - run: uv run ruff format --check
 
-      - run: uv run pytest
+      # --cov: also measure coverage, and fail below the floor in pyproject.toml.
+      - run: uv run pytest --cov
