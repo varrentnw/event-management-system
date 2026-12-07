@@ -1,6 +1,21 @@
-import pytest
+import datetime as dt  # noqa: F401
+from datetime import timedelta
 
-from events.models import Event, EventStatus, Registration
+import pytest
+from django.utils import timezone
+
+from events.exceptions import (  # noqa: F401
+    CAPACITY_BELOW_REGISTRATIONS,
+    EVENT_OVER_VENUE,
+    SESSIONS_OUTSIDE_EVENT,
+    VENUE_BELOW_EVENTS,
+)
+from events.models import (
+    Event,
+    EventStatus,
+    Registration,
+    Venue,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -243,3 +258,119 @@ def test_attendee_list_shows_only_this_events_registrations(
     body = response.json()
     assert body["count"] == 2
     assert [row["attendee"] for row in body["results"]] == ["bob", "sam"]
+
+
+# Service rules (see `service.py/save_event()`)
+
+
+def test_an_event_can_have_as_many_seats_as_its_venue_but_not_more(
+    api_as, user, venue, at
+):
+    client = api_as(user)
+    data = {
+        "name": "DjangoCon",
+        "description": "Talks",
+        "start": at("08:00"),
+        "end": at("18:00"),
+        "venue": venue.id,
+    }
+
+    at_limit = client.post(EVENTS, data | {"capacity": 300}, format="json")
+    over = client.post(EVENTS, data | {"capacity": 301}, format="json")
+
+    assert at_limit.status_code == 201
+    assert at_limit.json()["organizer"] == "alice"
+    assert over.status_code == 400
+    assert over.json()["errors"] == {"capacity": [EVENT_OVER_VENUE]}
+    assert Event.objects.count() == 1
+
+
+def test_raising_capacity_above_the_venue_is_a_400(api_as, user, event):
+    client = api_as(user)
+
+    at_limit = client.patch(event_url(event), {"capacity": 300})
+    over = client.patch(event_url(event), {"capacity": 301})
+
+    assert at_limit.status_code == 200
+    assert over.status_code == 400
+    event.refresh_from_db()
+    assert event.capacity == 300
+
+
+def test_moving_to_a_smaller_venue_is_a_400(api_as, user, venue, event):
+    # Proves the check reads the venue the event moves to, not the one it leaves.
+    small = Venue.objects.create(
+        name="Room 1", location="Jakarta", capacity=99, created_by=user
+    )
+
+    response = api_as(user).patch(event_url(event), {"venue": small.id})
+
+    assert response.status_code == 400
+    assert response.json()["errors"] == {"capacity": [EVENT_OVER_VENUE]}
+    event.refresh_from_db()
+    assert event.venue == venue
+
+
+def test_capacity_cannot_drop_below_registrations(api_as, user, other_user, event):
+    Registration.objects.create(attendee=user, event=event)
+    Registration.objects.create(attendee=other_user, event=event)
+    client = api_as(user)
+
+    at_count = client.patch(event_url(event), {"capacity": 2})
+    below = client.patch(event_url(event), {"capacity": 1})
+
+    assert at_count.status_code == 200
+    assert below.status_code == 400
+    assert below.json()["errors"] == {"capacity": [CAPACITY_BELOW_REGISTRATIONS]}
+    event.refresh_from_db()
+    assert event.capacity == 2
+
+
+def test_new_times_must_still_contain_every_session(
+    api_as, user, event, make_session, at
+):
+    make_session(at("09:00"), at("10:00"))
+    client = api_as(user)
+    url = event_url(event)
+
+    # Shrink the event until it touches the session: allowed. Then one minute
+    # further on either side: refused. Each side catches a different half of
+    # the check.
+    touching = client.patch(
+        url, {"start": at("09:00"), "end": at("10:00")}, format="json"
+    )
+    late_start = client.patch(url, {"start": at("09:01")}, format="json")
+    early_end = client.patch(url, {"end": at("09:59")}, format="json")
+
+    assert touching.status_code == 200
+    for refused in (late_start, early_end):
+        assert refused.status_code == 400
+        assert refused.json()["errors"] == {
+            "non_field_errors": [SESSIONS_OUTSIDE_EVENT]
+        }
+
+
+def test_an_old_event_stays_editable_after_its_venue_shrinks(
+    api_as, user, make_event, venue
+):
+    now = timezone.now()
+    old = make_event(
+        start=now - timedelta(days=2), end=now - timedelta(days=1), capacity=250
+    )
+    # update() skips the API: this is the state a venue edit is allowed to leave.
+    Venue.objects.filter(pk=venue.pk).update(capacity=100)
+
+    response = api_as(user).patch(event_url(old), {"name": "PyCon 2026"})
+
+    assert response.status_code == 200
+
+
+def test_a_cancelled_event_stays_editable_after_its_venue_shrinks(
+    api_as, user, make_event, venue
+):
+    cancelled = make_event(status=EventStatus.CANCELLED, capacity=250)
+    Venue.objects.filter(pk=venue.pk).update(capacity=100)
+
+    response = api_as(user).patch(event_url(cancelled), {"name": "PyCon 2026"})
+
+    assert response.status_code == 200

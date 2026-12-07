@@ -166,13 +166,15 @@ The lock closes the race for one line per write path: whichever request comes se
 
 ## Speaker double-booking is checked in Python, under a lock
 
-**Decision:** When speakers are added to a session, or a session's times change, Python checks that none of its speakers is in another session that overlaps it. The check runs inside `transaction.atomic()`, after locking with `select_for_update()` the session's row and then its speakers' rows, in id order. There is no database constraint.
+**Decision:** Every session write, in `save_session()`, checks that none of the session's final speakers is in another session that overlaps its final times, in any event. The final speakers are the ones the request sends, or the session's current ones if it sends none; an empty list removes them all. A clash is a 400 under `speakers`, with one message per busy speaker, naming them. The check runs on the locked copies, after the locks described in "Session writes lock the session, then its event, then its speakers". There is no database constraint.
 
 **Why:** The rule spans two tables: who speaks lives in the join table, and when lives in Session. A database version exists: copy each session's start and end onto its join-table rows, kept in sync by a multi-column foreign key with `ON UPDATE CASCADE`, then put an exclusion constraint on (speaker, time range). But it needs an explicit through model, hand-written SQL and custom write code in the serializer, for a rare case whose harm is a visible clash an organizer can fix, not lost data. The locks close the race:
 
-- Locking the speakers makes two requests that book the same speaker take turns.
+- Locking the speakers makes two requests that book the same speaker take turns, so the second one checks after the first has committed. In a test with two connections and no speaker lock, the second booking still waited, at its `COMMIT`, for the new join row's foreign-key check on the speaker's row. But it had already checked, so the speaker ended up in both sessions.
 - Locking the session first makes adding a speaker and moving the session take turns. Otherwise the request moving the session locks only its current speakers, the request adding Bob checks him against the old times, and both pass.
-- Locking in a fixed order (the session, then its speakers by id) stops two requests from each holding a row the other is waiting for, forever (a deadlock).
+- Locking in a fixed order stops two requests from each holding a row the other is waiting for, forever (a deadlock).
+
+Naming the busy speakers costs one query: the clashing sessions are a subquery of the query that finds the speakers.
 
 **Trade-off:** Writes that bypass our Python code skip the check, and every path that adds speakers or moves a session must take the locks, in that order.
 
@@ -226,7 +228,7 @@ The lock closes the race for one line per write path: whichever request comes se
 
 **Why:** A client can act on the difference: 400 means "change your input", 409 means "the situation has to change first". Tying the status to the rule rather than the layer means a race, where the database catches what the Python check let through, looks the same as an ordinary clash. psycopg reports the name of the violated constraint, so the exception handler can answer with the Python check's error.
 
-**Trade-off**: Every unique or exclusion constraint that a race can reach needs an entry in the handler's CONSTRAINT_ERRORS table. Each message is one constant in events/exceptions.py, used by both the Python check and the table, and one test per constraint compares the two answers whole: status and body. An IntegrityError from any other constraint is left as a 500 on purpose: it means a Python check is missing.
+**Trade-off:** Every unique or exclusion constraint that a race can reach needs an entry in the handler's `CONSTRAINT_ERRORS` table. Each message is one constant in `events/exceptions.py`, used by both the Python check and the table, and one test per constraint compares the two answers whole: status and body. That test also runs the Python check on its own (the serializer, or the service), because over HTTP the handler makes the database's answer identical on purpose: with the Python check deleted, an HTTP-only test stays green. An IntegrityError from any other constraint is left as a 500 on purpose: it means a Python check is missing.
 
 ## Errors follow RFC 9457 Problem Details
 
@@ -238,11 +240,11 @@ The lock closes the race for one line per write path: whichever request comes se
 
 ## Writes that need a lock live in `events/services.py`
 
-**Decision:** Every write that must check another table under a lock goes through a plain function in `events/services.py`, such as `register(user, event)`. It opens `transaction.atomic()`, locks with `select_for_update()`, checks, and saves. Views call these functions from `perform_create()` and `perform_update()`. The functions raise DRF exceptions (`ValidationError`, `Conflict`).
+**Decision:** Every write that must check another table under a lock goes through a plain function in `events/services.py`, such as `register(user, event)`. It opens `transaction.atomic()`, locks with `select_for_update()`, checks the locked copies, and saves, all inside that one transaction: the commit releases the locks, so a save after it is no longer protected. Views call these functions from `perform_create()` and `perform_update()` and put the returned object on `serializer.instance`, so the response shows it. The functions raise DRF exceptions (`ValidationError`, `Conflict`).
 
 **Why:** Rules that share a lock sit side by side: the event-capacity rule is reached both by editing an event and by registering. The business-rule tests can call the functions directly, without HTTP. `atomic()` also contains an `IntegrityError`: without it, the error left the surrounding transaction unusable, and the next query in the test failed with `TransactionManagementError`.
 
-**Trade-off:** One more layer. Raising DRF exceptions ties the functions to DRF: a Django form, such as the admin's, treats only Django's `ValidationError` as a validation message and crashes on DRF's. Only the API calls these functions; if another caller appears, they would raise our own exceptions, and the exception handler would translate them.
+**Trade-off:** One more layer. Raising DRF exceptions ties the functions to DRF: a Django form, such as the admin's, treats only Django's `ValidationError` as a validation message and crashes on DRF's. Only the API calls these functions; if another caller appears, they would raise our own exceptions, and the exception handler would translate them. Outside a serializer, nothing reshapes a `ValidationError`: a service must put each message in a list (`{"capacity": [MESSAGE]}`), or the 400's `errors` would hold a bare string where serializer errors hold lists. A record deleted after the view loaded it and before the service locks it makes the locking `get()` raise `DoesNotExist`, a 500; `get_object_or_404()` around the locking query would answer 404 instead.
 
 ## Flat URLs under `/api/v1/`
 
@@ -262,11 +264,14 @@ The lock closes the race for one line per write path: whichever request comes se
 
 ## A speaker who is in a session can't be deleted
 
-**Decision:** Deleting a speaker who is in at least one session returns 409 Conflict with `code="protected"`. Remove the speaker from those sessions first.
+**Decision:** Deleting a speaker who is in at least one session returns 409 Conflict with `code="protected"`. Remove the speaker from those sessions first. `delete_speaker()` locks the speaker's row, then checks and deletes. Session writes lock the same row before adding the speaker, so the two take turns:
 
-**Why:** Django creates the speaker–session join table itself, and its rows always cascade: deleting a speaker silently removes them from every session, including sessions in events the speaker's creator doesn't organize. This follows the rule behind `PROTECT`: a delete mustn't destroy something other people rely on.
+- If the delete goes first, the session write then finds the speaker gone: its locking query returns one row fewer than the ids sent, and it answers 400 under `speakers` (`SPEAKER_NOT_FOUND`), the same status and field as the serializer's answer for an unknown id.
+- If the session write goes first, the delete then sees the session and answers 409.
 
-**Trade-off:** The check runs in Python, so the delete must lock the speaker row first, or a request adding the speaker to a session can slip in between the check and the delete (Phase 3). Deletes outside the API skip the check.
+**Why:** Django creates the speaker–session join table itself, and its rows always cascade: deleting a speaker first deletes their join rows, silently removing them from every session, including sessions in events the speaker's creator doesn't organize. This follows the rule behind `PROTECT`: a delete mustn't destroy something other people rely on. Without the lock, the check loses to a session write that commits between the check and the delete: in a test with two connections, the delete answered 204 and the session silently lost its speaker. Without the row count, the session write would drop the deleted speaker silently (a 200) or fail at `COMMIT` on the join table's foreign key (a 500).
+
+**Trade-off:** Deletes outside the API skip the check.
 
 ## Tracks stay in their event; sessions can change track
 
@@ -283,3 +288,61 @@ The lock closes the race for one line per write path: whichever request comes se
 **Why:** A 403 would confirm that the registration exists; a 404 reveals nothing about other people's plans. Filtering in `get_queryset()` is also the only way to keep other people's registrations out of the list, because permission classes check only a record that's loaded, never a list. A registration holds nothing editable but its event, and changing that is a new registration in all but name, so it goes through the one path that checks every registration rule.
 
 **Trade-off:** Staff can't see or cancel other people's registrations through the API; they use the admin, which can view and delete them. Organizers see who registered through the event's attendee list.
+
+## Registration checks run in a fixed order
+
+**Decision:** `register()` checks, in this order: the event is scheduled (`event_cancelled`), it hasn't started (`event_started`), the user isn't registered yet (`already_registered`), and a seat is left (`event_full`). Each refusal is a 409 with its own code and message.
+
+**Why:** A request gets one answer, so the order sets the priority. The event's state comes first: nothing else matters once an event is cancelled or has started. The duplicate check comes before the capacity check: an attendee who holds the last seat and registers again would otherwise be told the event is full, as if they had no seat. A test pins that order. Separate codes let a client show the right message.
+
+**Trade-off:** A client learns only the first reason. Registration closes at the start itself (`start <= now` counts as started), and no test checks that exact moment: the clock moves between creating the event and registering, so it would need a frozen clock.
+
+## Event writes lock the event, then its venue
+
+**Decision:** `save_event()` locks the event first, then the venue the event ends up at: the new venue if the request moves it, otherwise its current venue as read under the event's lock. The venue it leaves isn't locked. Creating an event locks only its venue. Every service keeps this order: no path locks a venue and then an event.
+
+**Why:** Locking the venue first would mean taking its id from the copy of the event loaded before any lock. If another request moves the event in between, the capacity check runs against the wrong venue. In a test, a read made before the lock still showed the old venue while the locked read showed the new one. The venue an event leaves can't break its rule by losing an event. A fixed order means two requests never each hold a row the other is waiting for (a deadlock). Creating an event was a path the first plan missed: a new event can exceed its venue's capacity as easily as an edited one.
+
+**Trade-off:** Two locks for every event write. Every new write path must follow the order; `save_session()` fits it as session → event → speakers (next entry).
+
+## Session writes lock the session, then its event, then its speakers
+
+**Decision:** `save_session()` locks the session (when updating it), then the event of the track the session ends up in, then its final speakers in id order. The event and speakers the session leaves aren't locked. Then it checks, on the locked copies, that the session lies within its event's times and that no speaker is double-booked.
+
+**Why:**
+
+- The event comes from the session's track, read under the session's lock, as `save_event()` reads the venue under the event's lock. A track never moves to another event, so a track named in the request gives its event reliably.
+- The event lock makes session writes take turns with `save_event()`, because "a session lies within its event" can be broken from either side. In a test with two connections, an event was narrowed to end at 17:00 while a session moved to 17:00–17:30. With the lock, the session write waited, then got a 400; without it, both succeeded.
+- Leaving an event or a speaker can't break a rule, so those rows aren't locked.
+- The speakers are locked with `order_by("pk")`, because Speaker's default ordering is by name, and a name can change.
+- Across all services the order is session → event → venue, and session → event → speakers. No path takes two of these locks in the opposite order.
+
+**Trade-off:**
+
+- Three kinds of lock per session write, and session writes in one event wait for each other even when they touch different sessions.
+- Django's delete doesn't follow the order. Deleting a session (or its track or event) removes its join rows first and then the session, while `save_session()` locks the session and then rewrites its join rows. A delete racing an edit that removes a speaker from the same session can deadlock. In a test with two connections, PostgreSQL detected it within a second and cancelled the delete (a 500); nothing was lost. A fix would make every delete path that reaches sessions lock them first.
+- The track-overlap check stays in the serializer, without a lock of its own: the exclusion constraint catches a racing write, and the handler answers with the same 400.
+
+## Only scheduled events that haven't ended count against their venue
+
+**Decision:** The rule "an event can't have more seats than its venue" applies only to scheduled events whose end is still in the future, both in `update_venue()` and in `save_event()`. The other event rules apply to every event: its capacity can't drop below its registrations, and its times must contain all its sessions.
+
+**Why:** A past or cancelled event no longer uses the venue. Counting it would stop a renovated venue from ever shrinking below its largest past attendance, because an event's capacity can't drop below its registrations. The same filter in `save_event()` keeps old and cancelled events editable after their venue shrinks; without it, even renaming one fails.
+
+**Trade-off:** The rule no longer holds for every row: an old or cancelled event can show more seats than its venue now has. Setting a cancelled event back to scheduled runs the check again.
+
+## Changing an event's times never moves its sessions
+
+**Decision:** If an event's new start or end would leave any of its sessions outside, `save_event()` refuses with a 400. Sessions aren't shifted automatically. A session that touches the new start or end counts as inside.
+
+**Why:** Shifting sessions would mean checking every shifted session's speakers for double-booking again, across events. A refusal is predictable, and the organizer decides where each session goes.
+
+**Trade-off:** Moving a whole event takes three requests: widen its times, move the sessions, then narrow it.
+
+## One concurrency test, with a fixed interleaving
+
+**Decision:** `events/tests/test_concurrency.py` has one test, which uses `transaction=True` so that every write commits. The test plays the first request: it locks the event and takes the last seat, while `register()` runs in a worker thread with its own database connection. The thread must still be waiting after half a second, then fail with `event_full` once the test commits.
+
+**Why:** An ordinary test runs on one connection, inside a transaction that's rolled back, so a lock never makes anything wait. With `select_for_update()` or `atomic()` removed from `register()`, every ordinary test still passed. Two threads released together caught a missing lock in only 38 of 60 runs, because the window is tiny; the fixed interleaving fails every time. Without the lock, the second registration still waited, at its `COMMIT`: Django creates foreign keys as `DEFERRABLE INITIALLY DEFERRED`, so PostgreSQL checks the new row's link to the event at commit, and that check waits for the event's lock. But it had already counted the seats, so it overbooked. Waiting isn't enough: the lock has to come before the count.
+
+**Trade-off:** `transaction=True` empties every table after the test, and the test waits half a second on purpose. The thread pool must be the outer block: the other way round, the test waits for the thread while the thread waits for the test's lock, a deadlock inside Python that PostgreSQL can't see. Only `register()` has such a test; the other services use the same pattern without one. Their locks were checked the same way in experiments kept out of the suite.
