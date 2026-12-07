@@ -1,8 +1,18 @@
+import datetime as dt
+
 import pytest
 from django.db import IntegrityError, transaction
+from rest_framework.exceptions import ValidationError
 
-from events.exceptions import SESSION_OVERLAP, api_exception_handler
+from events.exceptions import (
+    SESSION_OUTSIDE_EVENT_TIMES,
+    SESSION_OVERLAP,
+    SPEAKER_DOUBLE_BOOKED,
+    SPEAKER_NOT_FOUND,
+    api_exception_handler,
+)
 from events.models import Event, Session, Speaker, Track
+from events.services import save_session
 
 pytestmark = pytest.mark.django_db
 
@@ -144,6 +154,17 @@ def test_a_session_can_be_created_with_speakers(api_as, user, new_session):
     assert sorted(response.json()["speakers"]) == sorted([ada.id, bea.id])
     session = Session.objects.get(id=response.json()["id"])
     assert set(session.speakers.all()) == {ada, bea}
+
+
+def test_sending_a_speaker_twice_adds_them_once(api_as, user, new_session):
+    ada = Speaker.objects.create(name="Ada", created_by=user)
+
+    response = api_as(user).post(
+        SESSIONS, new_session(speakers=[ada.id, ada.id]), format="json"
+    )
+
+    assert response.status_code == 201
+    assert response.json()["speakers"] == [ada.id]
 
 
 def test_patching_speakers_replaces_the_whole_list(api_as, user, make_session, at):
@@ -312,6 +333,212 @@ def test_an_overlap_gets_the_same_answer_both_ways(
     assert by_database.status_code == by_python.status_code == 400
     assert by_database.data == by_python.json()
     assert by_python.json()["errors"] == {"non_field_errors": [SESSION_OVERLAP]}
+
+
+# Inside the event's times: tests save_session(). The event runs 08:00-18:00.
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected"),
+    [
+        ("08:00", "09:00", 201),  # starts as the event starts
+        ("17:00", "18:00", 201),  # ends as the event ends
+        ("07:59", "09:00", 400),  # starts before the event
+        ("17:00", "18:01", 400),  # ends after it
+    ],
+)
+def test_a_session_must_fall_within_its_events_times(
+    api_as, user, new_session, start, end, expected
+):
+    response = api_as(user).post(SESSIONS, new_session(start, end), format="json")
+
+    assert response.status_code == expected
+    assert Session.objects.exists() == (expected == 201)
+    if response.status_code == 400:
+        assert response.json()["errors"] == {
+            "non_field_errors": [SESSION_OUTSIDE_EVENT_TIMES]
+        }
+
+
+def test_moving_a_session_past_its_events_end_is_rejected(
+    api_as, user, make_session, at
+):
+    session = make_session(at("16:00"), at("17:00"))
+    client = api_as(user)
+
+    allowed = client.patch(session_url(session), {"end": at("18:00")}, format="json")
+    refused = client.patch(session_url(session), {"end": at("18:01")}, format="json")
+
+    assert allowed.status_code == 200
+    assert refused.status_code == 400
+    assert refused.json()["errors"] == {
+        "non_field_errors": [SESSION_OUTSIDE_EVENT_TIMES]
+    }
+    session.refresh_from_db()
+    assert session.end == at("18:00")
+
+
+def test_moving_a_session_to_another_event_checks_that_events_times(
+    api_as, user, make_session, make_event, at
+):
+    session = make_session(at("09:00"), at("10:00"))
+    morning = Track.objects.create(
+        name="Morning", event=make_event(name="MorningCon", end=at("12:00"))
+    )
+    evening = Track.objects.create(
+        name="Evening", event=make_event(name="EveningCon", start=at("17:00"))
+    )
+    client = api_as(user)
+
+    allowed = client.patch(session_url(session), {"track": morning.id}, format="json")
+    refused = client.patch(session_url(session), {"track": evening.id}, format="json")
+
+    assert allowed.status_code == 200
+    assert refused.status_code == 400
+    assert refused.json()["errors"] == {
+        "non_field_errors": [SESSION_OUTSIDE_EVENT_TIMES]
+    }
+    session.refresh_from_db()
+    assert session.track == morning
+
+
+# A speaker can't be in two overlapping sessions, in any event: tests save_session()
+
+
+def test_a_speaker_cannot_be_booked_into_two_overlapping_sessions(
+    make_event, new_session, api_as, user, make_session, at
+):
+    ada = Speaker.objects.create(name="Ada", created_by=user)
+    other = Track.objects.create(name="Other", event=make_event(name="Other"))
+    make_session(at("09:00"), at("10:00"), track=other).speakers.add(ada)
+
+    allowed = api_as(user).post(
+        SESSIONS, new_session("10:00", "11:00", speakers=[ada.id]), format="json"
+    )
+    assert allowed.status_code == 201
+
+    refused = api_as(user).post(
+        SESSIONS, new_session("08:30", "09:30", speakers=[ada.id]), format="json"
+    )
+    assert refused.status_code == 400
+    assert refused.json()["errors"] == {
+        "speakers": [SPEAKER_DOUBLE_BOOKED.format(name="Ada")]
+    }
+    assert ada.sessions.count() == 2
+
+
+def test_adding_a_busy_speaker_to_a_session_is_rejected(
+    user, api_as, make_event, make_session, at
+):
+    ada = Speaker.objects.create(name="Ada", created_by=user)
+    bea = Speaker.objects.create(name="Bea", created_by=user)
+    other = Track.objects.create(name="Other", event=make_event(name="Other"))
+    make_session(at("09:00"), at("10:00"), track=other).speakers.add(ada)
+    make_session(at("10:00"), at("11:00"), track=other).speakers.add(ada)
+    no_speakers = make_session(at("09:30"), at("10:30"))
+
+    response = api_as(user).patch(
+        session_url(no_speakers), {"speakers": [ada.id, bea.id]}, format="json"
+    )
+
+    assert response.status_code == 400
+    assert response.json()["errors"] == {
+        "speakers": [SPEAKER_DOUBLE_BOOKED.format(name="Ada")]
+    }
+    assert no_speakers.speakers.count() == 0
+
+
+def test_moving_a_session_into_its_speakers_other_talk_is_rejected(
+    api_as, user, make_event, at, make_session
+):
+    ada = Speaker.objects.create(name="Ada", created_by=user)
+    other = Track.objects.create(name="Other", event=make_event(name="Other"))
+    make_session(at("09:00"), at("10:00"), track=other).speakers.add(ada)
+    session = make_session(at("11:00"), at("12:00"))
+    session.speakers.add(ada)
+
+    back_to_back = api_as(user).patch(
+        session_url(session), {"start": at("10:00"), "end": at("11:00")}, format="json"
+    )
+
+    assert back_to_back.status_code == 200
+
+    refused = api_as(user).patch(
+        session_url(session), {"start": at("09:30"), "end": at("10:30")}, format="json"
+    )
+
+    assert refused.status_code == 400
+    assert refused.json()["errors"] == {
+        "speakers": [SPEAKER_DOUBLE_BOOKED.format(name="Ada")]
+    }
+
+    body = api_as(user).get(session_url(session)).json()
+    times = (
+        dt.datetime.fromisoformat(body["start"]),
+        dt.datetime.fromisoformat(body["end"]),
+    )
+    assert times == (at("10:00"), at("11:00"))
+
+
+def test_a_session_does_not_clash_with_its_own_speakers(user, api_as, make_session, at):
+    """Ada speaks in a session at 09:00-10:00. PATCH its end to 10:30: 200.
+    Then PATCH {"speakers": [ada.id]} again: 200. The check must leave the
+    session itself out."""
+    ada = Speaker.objects.create(name="Ada", created_by=user)
+    session = make_session(at("09:00"), at("10:00"))
+    session.speakers.add(ada)
+
+    response = api_as(user).patch(
+        session_url(session), {"end": at("10:30")}, format="json"
+    )
+
+    assert response.status_code == 200
+
+    check_speaker = api_as(user).patch(
+        session_url(session), {"speakers": [ada.id]}, format="json"
+    )
+
+    assert check_speaker.status_code == 200
+
+
+# save_session() called directly, for states HTTP can't set up
+
+
+def test_save_session_checks_the_saved_times_not_the_copy_it_was_given(
+    user, make_session, make_event, at
+):
+    """The view loads the session before the lock. Here the session moves
+    behind that copy's back, as another request would move it. Only a fresh
+    read under the lock sees that it now clashes with Ada's other talk."""
+    ada = Speaker.objects.create(name="Ada", created_by=user)
+    elsewhere = Track.objects.create(name="Other", event=make_event(name="Other"))
+    make_session(at("14:00"), at("15:00"), track=elsewhere).speakers.add(ada)
+    session = make_session(at("09:00"), at("10:00"))  # the view's copy
+    Session.objects.filter(id=session.id).update(start=at("14:00"), end=at("15:00"))
+
+    with pytest.raises(ValidationError) as excinfo:
+        save_session({"speakers": [ada]}, session=session)
+
+    assert excinfo.value.detail == {
+        "speakers": [SPEAKER_DOUBLE_BOOKED.format(name="Ada")]
+    }
+    assert not session.speakers.exists()
+
+
+def test_a_speaker_deleted_after_validation_is_a_400_not_a_silent_drop(
+    user, make_session, at
+):
+    """The serializer loaded the speaker; another request deleted it before
+    save_session() locked it, so the locking query finds one speaker fewer."""
+    session = make_session(at("09:00"), at("10:00"))
+    gone = Speaker.objects.create(name="Gone", created_by=user)
+    Speaker.objects.filter(id=gone.id).delete()  # `gone` keeps its id
+
+    with pytest.raises(ValidationError) as excinfo:
+        save_session({"speakers": [gone]}, session=session)
+
+    assert excinfo.value.detail == {"speakers": [SPEAKER_NOT_FOUND]}
+    assert not session.speakers.exists()
 
 
 # Changing

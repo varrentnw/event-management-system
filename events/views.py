@@ -108,6 +108,14 @@ class SessionViewSet(viewsets.ModelViewSet):
     filter_backends = [DjangoFilterBackend]
     filterset_class = SessionFilter
 
+    def perform_create(self, serializer):
+        serializer.instance = services.save_session(serializer.validated_data)
+
+    def perform_update(self, serializer):
+        serializer.instance = services.save_session(
+            serializer.validated_data, session=serializer.instance
+        )
+
 
 class RegistrationViewSet(
     mixins.CreateModelMixin,

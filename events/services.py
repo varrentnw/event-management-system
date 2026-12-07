@@ -17,11 +17,14 @@ from .exceptions import (
     EVENT_FULL,
     EVENT_OVER_VENUE,
     EVENT_STARTED,
+    SESSION_OUTSIDE_EVENT_TIMES,
     SESSIONS_OUTSIDE_EVENT,
+    SPEAKER_DOUBLE_BOOKED,
+    SPEAKER_NOT_FOUND,
     VENUE_BELOW_EVENTS,
     Conflict,
 )
-from .models import Event, EventStatus, Registration, Session, Venue
+from .models import Event, EventStatus, Registration, Session, Speaker, Venue
 
 
 def register(user, event):
@@ -95,3 +98,54 @@ def update_venue(venue, data):
 
         venue.save()
         return venue
+
+
+def save_session(data, session=None):
+    data = dict(data)
+    sent = data.pop("speakers", None)
+
+    with transaction.atomic():
+        if session is None:
+            session = Session(**data)
+        else:
+            session = Session.objects.select_for_update().get(pk=session.pk)
+            for field, value in data.items():
+                setattr(session, field, value)
+
+        event = Event.objects.select_for_update().get(pk=session.track.event_id)
+
+        if sent is not None:
+            ids = {speaker.pk for speaker in sent}
+        elif session.pk is not None:
+            ids = set(session.speakers.values_list("pk", flat=True))
+        else:
+            ids = set()
+        speakers = list(
+            Speaker.objects.select_for_update().filter(pk__in=ids).order_by("pk")
+        )
+
+        if len(speakers) != len(ids):
+            raise ValidationError({"speakers": [SPEAKER_NOT_FOUND]})
+
+        # Rules
+
+        # Within event times
+        if session.start < event.start or session.end > event.end:
+            raise ValidationError(SESSION_OUTSIDE_EVENT_TIMES)
+        # Overlapping session for speakers
+        clashes = Session.objects.filter(start__lt=session.end, end__gt=session.start)
+        if session.pk is not None:
+            clashes = clashes.exclude(pk=session.pk)
+
+        clashing_speakers = Speaker.objects.filter(
+            pk__in=ids, sessions__in=clashes
+        ).distinct()
+        if clashing_speakers:
+            messages = [
+                SPEAKER_DOUBLE_BOOKED.format(name=s.name) for s in clashing_speakers
+            ]
+            raise ValidationError({"speakers": messages})
+        session.save()
+        if sent is not None:
+            session.speakers.set(speakers)
+        return session

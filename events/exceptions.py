@@ -38,6 +38,10 @@ EVENT_OVER_VENUE = "An event can't have more seats than its venue."
 CAPACITY_BELOW_REGISTRATIONS = "More people are registered than this capacity allows."
 SESSIONS_OUTSIDE_EVENT = "Some sessions fall outside these times; move them first."
 VENUE_BELOW_EVENTS = "An upcoming event at this venue has more seats than this."
+SESSION_OUTSIDE_EVENT_TIMES = "A session must start and end within its event's times."
+SPEAKER_DOUBLE_BOOKED = "{name} is already in another session at this time."
+SPEAKER_NOT_FOUND = "One of these speakers no longer exists."
+SPEAKER_HAS_SESSIONS = "This speaker has sessions; remove them first."
 
 # When two requests race, a database constraint can stop a write that our Python
 # check let through. Answer as the Python check would have: same status, same
