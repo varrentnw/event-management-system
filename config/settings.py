@@ -68,6 +68,9 @@ MIDDLEWARE = [
     # gunicorn serves no files, so WhiteNoise serves the static files (the
     # admin's CSS and JS) from STATIC_ROOT. Its docs place it right here.
     "whitenoise.middleware.WhiteNoiseMiddleware",
+    # After WhiteNoise, so the static files it serves don't fill the log, and
+    # before the rest, so its timing and status include all of them.
+    "config.middleware.RequestLogMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -125,6 +128,36 @@ if REDIS_URL:
             "LOCATION": REDIS_URL,
         }
     }
+
+
+# --- Logging --------------------------------------------------------------------
+# Every line goes to standard error as key=value pairs; in Docker,
+# `docker compose logs` shows it. config/middleware.py writes one line per
+# request.
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "key_value": {
+            "format": "time=%(asctime)s level=%(levelname)s logger=%(name)s %(message)s",
+            "datefmt": "%Y-%m-%dT%H:%M:%S%z",
+        },
+    },
+    "handlers": {
+        "stderr": {"class": "logging.StreamHandler", "formatter": "key_value"},
+    },
+    "root": {"handlers": ["stderr"], "level": "INFO"},
+    "loggers": {
+        # Django's own setup prints its messages only while DEBUG is on, and
+        # emails a crash's traceback to ADMINS, which is empty. Naming the
+        # logger here drops those handlers, so its messages reach the root's.
+        "django": {"level": "INFO"},
+        # Django also logs every 4xx response, which repeats our request line.
+        # Keep only its errors: a crash's traceback.
+        "django.request": {"level": "ERROR"},
+    },
+}
 
 
 # --- Authentication -----------------------------------------------------------
