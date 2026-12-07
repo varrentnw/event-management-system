@@ -1,4 +1,5 @@
 import datetime as dt
+from types import SimpleNamespace
 
 import pytest
 from django.db import IntegrityError, transaction
@@ -12,6 +13,7 @@ from events.exceptions import (
     api_exception_handler,
 )
 from events.models import Event, Session, Speaker, Track
+from events.serializers import SessionSerializer
 from events.services import save_session
 
 pytestmark = pytest.mark.django_db
@@ -320,7 +322,16 @@ def test_an_overlap_gets_the_same_answer_both_ways(
 ):
     make_session(at("09:00"), at("10:00"))
 
-    # The Python check: the overlap query in validate().
+    # The Python check on its own: validate() refuses before anything is written.
+    # Over HTTP alone, the database would give the same answer if it were gone.
+    serializer = SessionSerializer(
+        data=new_session("09:30", "10:30"),
+        context={"request": SimpleNamespace(user=user)},
+    )
+    assert not serializer.is_valid()
+    assert serializer.errors == {"non_field_errors": [SESSION_OVERLAP]}
+
+    # The same request through the API, as a client sees it.
     by_python = api_as(user).post(
         SESSIONS, new_session("09:30", "10:30"), format="json"
     )

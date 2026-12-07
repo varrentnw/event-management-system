@@ -1,6 +1,8 @@
 import pytest
 from django.db import IntegrityError, transaction
 
+from types import SimpleNamespace
+from events.serializers import TrackSerializer
 from events.exceptions import TRACK_NAME_TAKEN, api_exception_handler
 from events.models import Event, Session, Track
 
@@ -72,6 +74,13 @@ def test_duplicate_track_name_gets_the_same_answer_both_ways(
 ):
     # The Python check: the serializer's UniqueTogetherValidator.
     by_python = api_as(user).post(TRACKS, {"name": track.name, "event": event.id})
+
+    serializer = TrackSerializer(
+    data={"name": track.name, "event": event.id},
+    context={"request": SimpleNamespace(user=user)},
+    )
+    assert not serializer.is_valid()
+    assert serializer.errors == {"non_field_errors": [TRACK_NAME_TAKEN]}
 
     # The database: the same duplicate, written straight past the serializer.
     with pytest.raises(IntegrityError) as excinfo, transaction.atomic():
