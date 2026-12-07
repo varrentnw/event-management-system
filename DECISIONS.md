@@ -378,3 +378,27 @@ Naming the busy speakers costs one query: the clashing sessions are a subquery o
 **Why:** Coverage shows code that no test runs, and the floor stops a change from adding untested code unnoticed. Branch coverage also counts each way out of an `if`, which line coverage misses. The floor sits a little below the measured figure, so a small refactor doesn't fail CI.
 
 **Trade-off:** Coverage proves a line ran, not that a test checked what it did. The break tables are the stronger evidence for the rules; coverage is the safety net for the rest.
+
+## Rate limits per IP address and per user, stricter for login
+
+**Decision:** DRF's throttles allow anonymous clients 60 requests a minute per IP address, and logged-in users 120 a minute each. The token endpoint has its own "login" limit: 5 attempts a minute per IP address, right or wrong. Over a limit, the answer is a 429 in the problem format, with a `Retry-After` header. `NUM_PROXIES = 0` makes DRF identify a client by the connection's address and ignore `X-Forwarded-For`.
+
+**Why:** A limit stops one client from flooding the API, and the login limit slows password guessing to 5 tries a minute per address. Because it counts every attempt, a sixth try gets a 429 even with the right password, so a guesser learns nothing from it. With `NUM_PROXIES` unset, DRF identifies anonymous clients by the whole `X-Forwarded-For` header when one is sent, so a client can fake a new identity per request. In tests, six requests with different fake headers all passed a limit of two, and eight wrong passwords sent that way all got a 401, never a 429.
+
+**Trade-off:** Everyone behind one address, such as a conference's Wi-Fi, shares the anonymous and login limits. Behind a reverse proxy, `NUM_PROXIES` must become 1, or every client looks like the proxy. The count is approximate under load: DRF reads it, then writes it, so two simultaneous requests can both take the last free slot.
+
+## Throttle counts live in Redis
+
+**Decision:** In Docker, Django's cache, where DRF keeps its counts, is a Redis service that all gunicorn workers share. Without `REDIS_URL` (tests, `runserver`), Django uses its default in-memory cache, one per process, and the tests clear it before each test.
+
+**Why:** Each gunicorn worker is a separate process, and an in-memory cache belongs to one process. With three workers and a login limit of 5, in-memory counts let 11 of 15 wrong logins through; Redis let exactly 5. A PostgreSQL cache table, also shared, turned an anonymous `GET /api/v1/venues/` from 2 queries into 14 and failed seven query-count tests. Without the clearing fixture, five tests failed, two of them in other files, on a login limit used up by earlier tests.
+
+**Trade-off:** A third service to run. With Redis down, every API request that reaches the throttle check fails with a 500, because the throttle can't read its count; the app starts only once Redis passes its healthcheck. The suite runs on the in-memory cache, so it checks the limits but not the Redis setting itself.
+
+## One log line per request, as key=value, never with secrets
+
+**Decision:** A middleware logs one line per request once the response is ready: method, path without the query string, status, duration, user id and, for an API error, its code. A 4xx line is a warning and a 5xx line an error. Every log line goes to standard error as key=value pairs. The `django` logger loses its default handlers, so a crash's traceback reaches the same output, and Django's own line for each 4xx is turned off.
+
+**Why:** The line says what happened, to whom and how fast, and a refusal shows its reason, such as `code=event_full`, without logging the request. It never logs headers or bodies, which carry passwords and tokens; a test logs in for real and checks that neither the password nor the token appears. The user is read after the view, because DRF checks the JWT inside the view. With Django's default logging and DEBUG off, a crash printed nothing (its traceback goes by email to `ADMINS`, which is empty); now it's in the log.
+
+**Trade-off:** Plain text, not JSON, so a log collector would need a parser. The query string is left out, so filters like `?event=3` aren't logged. WhiteNoise serves static files before the middleware, so they aren't logged, and under `runserver` Django's own request line still appears beside ours.
