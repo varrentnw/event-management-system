@@ -1,8 +1,10 @@
 # Usage:
-#   docker compose up -d db     start Postgres in the background
-#   docker compose ps           check it's "healthy"
-#   docker compose down         stop it (data survives in the volume)
-#   docker compose down -v      stop it AND wipe the data
+#   docker compose up --build   build the app image, then start Postgres and the app
+#   docker compose up -d db     start only Postgres, for `uv run python manage.py ...`
+#   docker compose ps           check the services are up and Postgres is "healthy"
+#   docker compose logs -f app  follow the app's output
+#   docker compose down         stop everything (data survives in the volume)
+#   docker compose down -v      stop everything AND wipe the data
 
 services:
   db:
@@ -24,6 +26,26 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  app:
+    build: .
+
+    # The same .env as a local run...
+    env_file: .env
+
+    # ...except where the database is. Inside Compose's network the database is
+    # the service named "db", on PostgreSQL's own port, whatever .env says.
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+
+    ports:
+      - "8000:8000"
+
+    # Start only once the database passes its healthcheck, so migrate can connect.
+    depends_on:
+      db:
+        condition: service_healthy
 
 volumes:
   pgdata:

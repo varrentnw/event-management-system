@@ -8,6 +8,7 @@ dependencies = [
     "djangorestframework>=3.18.3",
     "djangorestframework-simplejwt>=5.5.1",
     "drf-spectacular>=0.30.0",
+    "gunicorn>=27.0.1",
     "psycopg[binary]>=3.3.9",
     "python-dotenv>=1.2.4",
 ]

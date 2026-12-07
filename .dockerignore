@@ -1,0 +1,12 @@
+# `docker compose build` sends this folder to the builder, and `COPY . .` copies
+# it into the image. Leave out secrets, local caches and the virtualenv, which
+# uv builds inside the image instead.
+.env
+.git
+.venv
+**/__pycache__
+.pytest_cache
+.ruff_cache
+.coverage
+htmlcov
+staticfiles
