@@ -4,7 +4,6 @@ from rest_framework import mixins, permissions, viewsets
 from rest_framework.decorators import action
 
 from . import services
-from .exceptions import Conflict
 from .filters import SessionFilter
 from .models import Event, Registration, Session, Speaker, Track, Venue
 from .permissions import IsOwnerOrStaff, IsOwnerOrStaffOrReadOnly
@@ -48,13 +47,7 @@ class SpeakerViewSet(viewsets.ModelViewSet):
         serializer.save(created_by=self.request.user)
 
     def perform_destroy(self, instance):
-        if instance.sessions.exists():
-            raise Conflict(
-                "This speaker has sessions; remove them first.", code="protected"
-            )
-        instance.delete()
-
-    # TODO(Phase 3): perform_update()
+        services.delete_speaker(instance)
 
 
 class EventViewSet(viewsets.ModelViewSet):

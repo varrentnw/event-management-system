@@ -20,6 +20,7 @@ from .exceptions import (
     SESSION_OUTSIDE_EVENT_TIMES,
     SESSIONS_OUTSIDE_EVENT,
     SPEAKER_DOUBLE_BOOKED,
+    SPEAKER_HAS_SESSIONS,
     SPEAKER_NOT_FOUND,
     VENUE_BELOW_EVENTS,
     Conflict,
@@ -149,3 +150,13 @@ def save_session(data, session=None):
         if sent is not None:
             session.speakers.set(speakers)
         return session
+
+
+def delete_speaker(speaker):
+    with transaction.atomic():
+        speaker = Speaker.objects.select_for_update().get(pk=speaker.pk)
+
+        if speaker.sessions.exists():
+            raise Conflict(SPEAKER_HAS_SESSIONS, code="protected")
+
+        speaker.delete()
