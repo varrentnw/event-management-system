@@ -45,7 +45,9 @@ jobs:
       - uses: actions/checkout@v7
 
       # Installs uv; uv then installs the Python version in .python-version.
-      - uses: astral-sh/setup-uv@v10
+      # setup-uv publishes no v10 tag, so this pins release v10.4.2 by its
+      # commit, as its README does. Unlike a tag, a commit can't be moved.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       # --locked: fail if uv.lock doesn't match pyproject.toml, instead of
       # quietly updating it.
