@@ -174,6 +174,22 @@ REST_FRAMEWORK = {
     "PAGE_SIZE": 20,
     "EXCEPTION_HANDLER": "events.exceptions.api_exception_handler",
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    # Rate limits: anonymous requests count per IP address, logged-in ones per
+    # user. The token endpoint has its own, stricter "login" limit (see
+    # accounts/views.py). Over a limit, a request gets a 429 and Retry-After.
+    "DEFAULT_THROTTLE_CLASSES": [
+        "rest_framework.throttling.AnonRateThrottle",
+        "rest_framework.throttling.UserRateThrottle",
+    ],
+    "DEFAULT_THROTTLE_RATES": {
+        "anon": "60/minute",
+        "user": "120/minute",
+        "login": "5/minute",
+    },
+    # The client's IP address is REMOTE_ADDR: nothing sits in front of gunicorn.
+    # Unset, DRF would trust the X-Forwarded-For header, which any client can
+    # fake to get a fresh count with every request.
+    "NUM_PROXIES": 0,
 }
 
 SPECTACULAR_SETTINGS = {
