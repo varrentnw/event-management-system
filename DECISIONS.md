@@ -346,3 +346,35 @@ Naming the busy speakers costs one query: the clashing sessions are a subquery o
 **Why:** An ordinary test runs on one connection, inside a transaction that's rolled back, so a lock never makes anything wait. With `select_for_update()` or `atomic()` removed from `register()`, every ordinary test still passed. Two threads released together caught a missing lock in only 38 of 60 runs, because the window is tiny; the fixed interleaving fails every time. Without the lock, the second registration still waited, at its `COMMIT`: Django creates foreign keys as `DEFERRABLE INITIALLY DEFERRED`, so PostgreSQL checks the new row's link to the event at commit, and that check waits for the event's lock. But it had already counted the seats, so it overbooked. Waiting isn't enough: the lock has to come before the count.
 
 **Trade-off:** `transaction=True` empties every table after the test, and the test waits half a second on purpose. The thread pool must be the outer block: the other way round, the test waits for the thread while the thread waits for the test's lock, a deadlock inside Python that PostgreSQL can't see. Only `register()` has such a test; the other services use the same pattern without one. Their locks were checked the same way in experiments kept out of the suite.
+
+## The app runs in Docker under gunicorn, with WhiteNoise for static files
+
+**Decision:** `compose.yaml` runs an `app` service next to `db`, built from the `Dockerfile`: Python 3.13 slim, the locked runtime dependencies installed by uv (no pytest or ruff), the code and the collected static files, run as a non-root user. gunicorn serves the app with three worker processes, and WhiteNoise serves the static files from inside the app.
+
+**Why:** One command, `docker compose up --build`, starts the API and its database with the same versions on every machine. Django's docs call `runserver` development-only; gunicorn is a production server with several worker processes. gunicorn serves no files: in the scratch copy the admin's `base.css` was a 404 until WhiteNoise served it. Swagger UI loads its files from a CDN, so it worked either way.
+
+**Trade-off:** The image holds a copy of the code, so a change needs `docker compose up --build`; there's no auto-reload. Day to day, `uv run python manage.py runserver` against `docker compose up -d db` stays the faster loop. `collectstatic` runs during the build, where settings.py refuses to load without its secrets, so the build passes throwaway values to that one command.
+
+## Migrations run when the app container starts
+
+**Decision:** The entrypoint script runs `migrate`, then hands the process over to gunicorn with `exec`. The app container starts only once the database passes its healthcheck.
+
+**Why:** A fresh clone needs no manual step. `set -e` stops the script at a failed migration, so the server never runs against an old schema: with the database down, the script exited with status 1 and gunicorn never started. `exec` makes gunicorn the container's process 1, and process 1 receives only the signals it has a handler for. In a test, a shell as process 1 ignored SIGTERM (Docker sends SIGKILL 10 seconds later), while an `exec`ed server shut down in 0.1 seconds.
+
+**Trade-off:** Several app containers starting together would each try to migrate. With more than one, migrations should run once, as their own step, before the new containers start.
+
+## CI runs lint, the format check and the tests on every pull request
+
+**Decision:** A GitHub Actions workflow runs on every pull request and every push to `main`: `uv sync --locked`, `ruff check`, `ruff format --check`, then `pytest --cov` against a PostgreSQL 17 service container. Its token can only read the repository.
+
+**Why:** The checks I run before a review now run on every change, on a clean machine, against the PostgreSQL version Docker uses. `--locked` fails when `uv.lock` doesn't match `pyproject.toml` instead of quietly updating it, so CI tests what was committed. `--check` fails on unformatted files instead of rewriting them: run on the code before commit `ef774f0`, it failed on the file that commit reformatted.
+
+**Trade-off:** CI proves the code on Linux, Python 3.13 and PostgreSQL 17 only. The workflow and the Docker files both name PostgreSQL 17 and must be updated together.
+
+## Coverage is measured in CI, with a floor of 95%
+
+**Decision:** pytest-cov measures branch coverage of `accounts`, `config` and `events`, leaving out the tests, the migrations and the ASGI/WSGI entry files. `pytest --cov` fails below 95%. Coverage was 97.8% when the floor was set.
+
+**Why:** Coverage shows code that no test runs, and the floor stops a change from adding untested code unnoticed. Branch coverage also counts each way out of an `if`, which line coverage misses. The floor sits a little below the measured figure, so a small refactor doesn't fail CI.
+
+**Trade-off:** Coverage proves a line ran, not that a test checked what it did. The break tables are the stronger evidence for the rules; coverage is the safety net for the rest.

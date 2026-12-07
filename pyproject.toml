@@ -8,13 +8,16 @@ dependencies = [
     "djangorestframework>=3.18.3",
     "djangorestframework-simplejwt>=5.5.1",
     "drf-spectacular>=0.30.0",
+    "gunicorn>=27.0.1",
     "psycopg[binary]>=3.3.9",
     "python-dotenv>=1.2.4",
+    "whitenoise>=6.12.0",
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
     "pytest-django>=4.14.0",
     "ruff>=0.17.6",
 ]
@@ -24,6 +27,23 @@ extend-exclude = ["*/migrations/*"]
 
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "config.settings"
+# Tests run with DEBUG off, so WhiteNoise looks for the collected static files
+# at start-up and warns that STATIC_ROOT doesn't exist. Tests need none.
+filterwarnings = ["ignore:No directory at:UserWarning"]
 
 [tool.ruff.lint]
 ignore = ["RUF012"]
+
+[tool.coverage.run]
+# Measure our own code, not the tests or the generated migrations, and count
+# both ways out of every `if` (branch coverage), not only the lines.
+branch = true
+source = ["accounts", "config", "events"]
+omit = ["*/migrations/*", "*/tests/*", "config/asgi.py", "config/wsgi.py"]
+
+[tool.coverage.report]
+# `pytest --cov` fails when total coverage drops below this.
+# Measured at 97.8% on 7 Dec 2026.
+fail_under = 95
+show_missing = true
+skip_covered = true

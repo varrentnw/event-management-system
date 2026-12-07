@@ -1,0 +1,62 @@
+# Checks every change the same way: lint, formatting, then the test suite
+# against a real PostgreSQL. A pull request shows the result as a check.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# The job only reads the code, so its GitHub token gets read access only.
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+
+    # A throwaway PostgreSQL 17, like compose.yaml's db service, reachable from
+    # the job at localhost:5432. The job waits until its healthcheck passes.
+    services:
+      db:
+        image: postgres:17
+        env:
+          POSTGRES_DB: events
+          POSTGRES_USER: events
+          POSTGRES_PASSWORD: events
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U events -d events"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    # What .env holds on a laptop. The key only signs the tests' tokens.
+    env:
+      DJANGO_SECRET_KEY: ci-only-key-not-a-secret-0123456789abcdef
+      POSTGRES_DB: events
+      POSTGRES_USER: events
+      POSTGRES_PASSWORD: events
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: "5432"
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # Installs uv; uv then installs the Python version in .python-version.
+      # setup-uv publishes no v10 tag, so this pins release v10.4.2 by its
+      # commit, as its README does. Unlike a tag, a commit can't be moved.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      # --locked: fail if uv.lock doesn't match pyproject.toml, instead of
+      # quietly updating it.
+      - run: uv sync --locked
+
+      - run: uv run ruff check
+
+      # --check: fail on unformatted files instead of rewriting them.
+      - run: uv run ruff format --check
+
+      # --cov: also measure coverage, and fail below the floor in pyproject.toml.
+      - run: uv run pytest --cov
