@@ -112,6 +112,21 @@ DATABASES = {
 }
 
 
+# --- Cache --------------------------------------------------------------------
+# DRF's rate limits count requests in Django's cache. Docker Compose sets
+# REDIS_URL, so every gunicorn worker counts in the same Redis. Without it
+# (tests, runserver), Django's default cache lives in each process's memory.
+
+REDIS_URL = os.environ.get("REDIS_URL")
+if REDIS_URL:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": REDIS_URL,
+        }
+    }
+
+
 # --- Authentication -----------------------------------------------------------
 
 AUTH_PASSWORD_VALIDATORS = [
