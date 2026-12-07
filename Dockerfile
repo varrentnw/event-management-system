@@ -23,6 +23,13 @@ RUN uv sync --locked --no-dev --no-cache
 
 COPY . .
 
+# Copy every app's static files into STATIC_ROOT, for WhiteNoise to serve.
+# settings.py refuses to load without these variables, but collectstatic uses
+# neither the secret key nor the database, so throwaway values are enough.
+# They exist only while this one command runs.
+RUN DJANGO_SECRET_KEY=collectstatic-only POSTGRES_DB=- POSTGRES_USER=- POSTGRES_PASSWORD=- \
+    python manage.py collectstatic --noinput
+
 # Run as an ordinary user, not root.
 RUN useradd --system app
 USER app
