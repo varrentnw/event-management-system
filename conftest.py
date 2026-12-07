@@ -1,6 +1,7 @@
 import datetime as dt
 
 import pytest
+from django.core.cache import cache
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -119,3 +120,13 @@ def api_as():
 def fast_password_hashing(settings):
     """Hash test passwords with a fast hasher. Real hashers are slow on purpose."""
     settings.PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+
+
+@pytest.fixture(autouse=True)
+def fresh_rate_limits():
+    """Start every test with no requests counted against the rate limits.
+
+    DRF counts requests in Django's cache. The tests share one process, and so
+    one in-memory cache: without this, earlier tests' requests would count.
+    """
+    cache.clear()

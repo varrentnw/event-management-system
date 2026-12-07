@@ -27,6 +27,16 @@ services:
       timeout: 3s
       retries: 10
 
+  # Holds the rate limits' request counts, so all gunicorn workers share them.
+  redis:
+    image: redis:8
+
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   app:
     build: .
 
@@ -38,13 +48,16 @@ services:
     environment:
       POSTGRES_HOST: db
       POSTGRES_PORT: "5432"
+      REDIS_URL: redis://redis:6379/0
 
     ports:
       - "8000:8000"
 
-    # Start only once the database passes its healthcheck, so migrate can connect.
+    # Start only once the database and Redis pass their healthchecks.
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
 volumes:
