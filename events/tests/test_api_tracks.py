@@ -1,10 +1,11 @@
+from types import SimpleNamespace
+
 import pytest
 from django.db import IntegrityError, transaction
 
-from types import SimpleNamespace
-from events.serializers import TrackSerializer
 from events.exceptions import TRACK_NAME_TAKEN, api_exception_handler
 from events.models import Event, Session, Track
+from events.serializers import TrackSerializer
 
 pytestmark = pytest.mark.django_db
 
@@ -76,8 +77,8 @@ def test_duplicate_track_name_gets_the_same_answer_both_ways(
     by_python = api_as(user).post(TRACKS, {"name": track.name, "event": event.id})
 
     serializer = TrackSerializer(
-    data={"name": track.name, "event": event.id},
-    context={"request": SimpleNamespace(user=user)},
+        data={"name": track.name, "event": event.id},
+        context={"request": SimpleNamespace(user=user)},
     )
     assert not serializer.is_valid()
     assert serializer.errors == {"non_field_errors": [TRACK_NAME_TAKEN]}
