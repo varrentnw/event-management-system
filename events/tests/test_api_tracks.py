@@ -92,8 +92,7 @@ def test_duplicate_track_name_gets_the_same_answer_both_ways(
     assert by_database.data == by_python.json()
 
 
-# Creating: who may add a track to an event (yours to write, test-first).
-# These test your validate_event(). Delete each skip mark as you go.
+# Creating
 
 
 @pytest.mark.parametrize(

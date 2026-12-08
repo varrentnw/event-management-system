@@ -73,6 +73,151 @@ def test_listing_events_takes_two_queries_however_many_there_are(
         api.get(EVENTS)
 
 
+# Filtering, searching and sorting. Day 0 is 30 days from now: PyCon runs on
+# day 0, DjangoCon on days 3 to 5, and a cancelled Rust Summit on day 10, at a
+# second venue.
+
+
+@pytest.fixture
+def lineup(make_event, at, user):
+    annex = Venue.objects.create(
+        name="Annex", location="Bandung", capacity=50, created_by=user
+    )
+    return {
+        "pycon": make_event(name="PyCon", description="Python talks"),
+        "djangocon": make_event(
+            name="DjangoCon",
+            description="Web framework talks",
+            start=at("08:00") + timedelta(days=3),
+            end=at("18:00") + timedelta(days=5),
+            capacity=80,
+        ),
+        "rust": make_event(
+            name="Rust Summit",
+            description="Systems programming",
+            venue=annex,
+            capacity=40,
+            status=EventStatus.CANCELLED,
+            start=at("08:00") + timedelta(days=10),
+            end=at("18:00") + timedelta(days=10),
+        ),
+    }
+
+
+def names(response):
+    return [event["name"] for event in response.json()["results"]]
+
+
+def test_events_can_be_filtered_by_status(api, lineup):
+    response = api.get(EVENTS, {"status": "cancelled"})
+
+    assert names(response) == ["Rust Summit"]
+
+
+def test_events_can_be_filtered_by_venue(api, lineup):
+    response = api.get(EVENTS, {"venue": lineup["rust"].venue_id})
+
+    assert names(response) == ["Rust Summit"]
+
+
+@pytest.mark.parametrize(
+    ("date_from", "date_to", "expected"),
+    [
+        (4, 4, ["DjangoCon"]),  # a day in the middle of a 3-day event
+        (
+            5,
+            10,
+            ["DjangoCon", "Rust Summit"],
+        ),  # one ends on date_from, one starts on date_to
+        (6, 9, []),  # the gap between them
+        (1, None, ["DjangoCon", "Rust Summit"]),  # from day 1 on
+        (None, 0, ["PyCon"]),  # up to day 0: PyCon's 08:00 start counts
+    ],
+)
+def test_a_date_range_finds_the_events_on_at_any_time_in_it(
+    api, lineup, at, date_from, date_to, expected
+):
+    day0 = at("00:00").date()
+    params = {}
+    if date_from is not None:
+        params["date_from"] = day0 + timedelta(days=date_from)
+    if date_to is not None:
+        params["date_to"] = day0 + timedelta(days=date_to)
+
+    response = api.get(EVENTS, params)
+
+    assert names(response) == expected
+
+
+def test_search_matches_the_name_or_the_description_in_any_case(api, lineup):
+    by_description = api.get(EVENTS, {"search": "TALKS"})
+    by_name = api.get(EVENTS, {"search": "rust"})
+
+    assert names(by_description) == ["PyCon", "DjangoCon"]
+    assert names(by_name) == ["Rust Summit"]
+
+
+def test_every_search_word_must_match(api, lineup):
+    response = api.get(EVENTS, {"search": "python talks"})
+
+    assert names(response) == ["PyCon"]
+
+
+@pytest.mark.parametrize(
+    ("ordering", "expected"),
+    [
+        ("-start", ["Rust Summit", "DjangoCon", "PyCon"]),
+        ("name", ["DjangoCon", "PyCon", "Rust Summit"]),
+        ("capacity", ["Rust Summit", "DjangoCon", "PyCon"]),
+    ],
+)
+def test_events_can_be_sorted(api, lineup, ordering, expected):
+    response = api.get(EVENTS, {"ordering": ordering})
+
+    assert names(response) == expected
+
+
+def test_sorting_by_a_field_not_offered_keeps_the_default_order(api, lineup):
+    response = api.get(EVENTS, {"ordering": "description"})
+
+    assert names(response) == ["PyCon", "DjangoCon", "Rust Summit"]
+
+
+def test_filters_search_and_sorting_combine(api, lineup, make_event, at):
+    # One more event for each part to remove: PyData matches the search but is
+    # cancelled; Go Meetup is scheduled but doesn't match.
+    make_event(
+        name="PyData",
+        description="Data talks",
+        status=EventStatus.CANCELLED,
+        start=at("08:00") + timedelta(days=1),
+        end=at("18:00") + timedelta(days=1),
+    )
+    make_event(
+        name="Go Meetup",
+        description="Gophers",
+        start=at("08:00") + timedelta(days=2),
+        end=at("18:00") + timedelta(days=2),
+    )
+
+    response = api.get(
+        EVENTS, {"status": "scheduled", "search": "talks", "ordering": "-start"}
+    )
+
+    assert names(response) == ["DjangoCon", "PyCon"]
+
+
+@pytest.mark.parametrize(
+    ("param", "value"),
+    [("date_from", "next tuesday"), ("status", "postponed"), ("venue", "999999")],
+)
+def test_an_invalid_filter_value_is_a_400(api, param, value):
+    response = api.get(EVENTS, {param: value})
+
+    assert response.status_code == 400
+    assert set(response.json()["errors"]) == {param}
+
+
 # Creating
 
 

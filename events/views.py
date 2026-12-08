@@ -2,9 +2,10 @@ from django.db import transaction
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import mixins, permissions, viewsets
 from rest_framework.decorators import action
+from rest_framework.filters import OrderingFilter, SearchFilter
 
 from . import services
-from .filters import SessionFilter
+from .filters import EventFilter, SessionFilter
 from .models import Event, Registration, Session, Speaker, Track, Venue
 from .permissions import IsOwnerOrStaff, IsOwnerOrStaffOrReadOnly
 from .serializers import (
@@ -55,6 +56,10 @@ class EventViewSet(viewsets.ModelViewSet):
     serializer_class = EventSerializer
     permission_classes = [IsOwnerOrStaffOrReadOnly]
     owner_field = "organizer"
+    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
+    filterset_class = EventFilter
+    search_fields = ["name", "description"]
+    ordering_fields = ["start", "name", "capacity"]
 
     @action(detail=True, permission_classes=[IsOwnerOrStaff])
     def attendees(self, request, pk=None):

@@ -109,7 +109,7 @@ Every route is under `/api/v1/`. Anyone can read venues, speakers, events, track
 | --- | --- | --- |
 | `venues/` | Any user creates; the creator or staff change and delete | A venue's capacity can't drop below that of a scheduled event there that hasn't ended. A venue with events can't be deleted (409). |
 | `speakers/` | The same | A speaker who is in a session can't be deleted (409). |
-| `events/` | The same; the creator becomes the `organizer` | Cancel with `PATCH {"status": "cancelled"}`. An event with registrations can't be deleted (409). |
+| `events/` | The same; the creator becomes the `organizer` | Cancel with `PATCH {"status": "cancelled"}`. An event with registrations can't be deleted (409). Filter, search and sort: [below](#filtering-searching-and-sorting). |
 | `events/{id}/attendees/` | Read only, by the organizer or staff | The event's registrations. |
 | `tracks/` | The event's organizer or staff | Filter with `?event=`. A track can't move to another event. |
 | `sessions/` | The event's organizer or staff | Filter with `?event=`, `?track=` and `?speakers=`. |
@@ -118,6 +118,20 @@ Every route is under `/api/v1/`. Anyone can read venues, speakers, events, track
 | `schema/`, `docs/` | Anyone | The OpenAPI schema and Swagger UI. |
 
 Lists are paginated, 20 per page: `?page=2`, with the body `{"count", "next", "previous", "results"}`.
+
+### Filtering, searching and sorting
+
+`GET /api/v1/events/` takes these query parameters, alone or together:
+
+| Parameter | Example | Returns |
+| --- | --- | --- |
+| `status` | `?status=cancelled` | Events with that status: `scheduled` or `cancelled`. |
+| `venue` | `?venue=3` | Events at that venue. |
+| `date_from`, `date_to` | `?date_from=2027-03-01&date_to=2027-03-07` | Events on at any time in the range, both days included (UTC). Either bound works alone. |
+| `search` | `?search=django` | Events whose name or description contains every word, in any case. |
+| `ordering` | `?ordering=-start` | Events sorted by `start`, `name` or `capacity`; `-` means descending. The default is `start`. |
+
+Sessions filter by `?event=`, `?track=` and `?speakers=`, and tracks by `?event=`. A filter value that can't be read, such as a malformed date or an unknown status, is a 400; an unknown sort field is ignored.
 
 ### Errors
 
@@ -278,6 +292,7 @@ Every rule was also broken on purpose once, to check that a test fails. Branch c
 | CI pipeline | GitHub Actions on every pull request and push to `main`: `uv sync --locked`, `ruff check`, `ruff format --check`, `pytest --cov` against PostgreSQL 17. No deployment step. |
 | Logging | One key=value line per request on standard error, never with headers or bodies (example below). Crash tracebacks are logged with DEBUG off. |
 | API versioning | `/api/v1/` ([above](#versioning)). |
+| Advanced filtering and search | Events by status, venue and date range, with `?search=` and `?ordering=` ([above](#filtering-searching-and-sorting)). |
 | Performance | `select_related` and `prefetch_related` on every list, pinned by the query-count tests; paginated lists. |
 | Database schema documentation | [Above](#database-schema). |
 
@@ -342,7 +357,7 @@ events/                 the domain
   services.py           writes that check other rows, under row locks
   views.py              viewsets: querysets, permissions, filters
   permissions.py        owner-or-staff
-  filters.py            the session filters
+  filters.py            the session and event filters
   exceptions.py         the error handler and every refusal message
   admin.py              the admin pages
   tests/                the test suite
@@ -354,13 +369,11 @@ DECISIONS.md            every design decision, with its reason and trade-off
 
 ## How AI was used
 
-<!-- Claude's draft: check every sentence and rewrite it in your own words. -->
 
-I used Claude, Anthropic's AI assistant, throughout: as a tutor and as a pair programmer.
-
+I used Claude Opus 5.5, Anthropic's AI assistant, throughout: as a tutor and as a pair programmer.
 - I wrote the code that carries the business logic: serializer validation, permissions, the services in `events/services.py` and the filters. I also wrote the business-rule tests, before the code they test.
 - Claude wrote the plumbing, such as settings, the error handler, Docker, CI, logging, test fixtures and a first draft of this README. I read and annotated each piece before committing it.
 - Claude reviewed my code like a pull request, and checked its claims in its own copy of the project: for example, it read PostgreSQL's lock log to show the order of statements in a race, and broke each rule on purpose to confirm that a test fails.
 - Claude drafted the `DECISIONS.md` entries and commit messages; I edited them.
 
-My rule throughout: if I couldn't explain a line, it didn't ship.
+My rule throughout working on this project: I should be able to explain not just the design of the API, but also how it's implemented in code. As someone unfamiliar with the stack required for this project, and web development in general, this is my best attempt at balancing learning a new framework, producing deliverables, and most importantly establishing ownership over the work.
