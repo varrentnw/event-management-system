@@ -354,13 +354,11 @@ DECISIONS.md            every design decision, with its reason and trade-off
 
 ## How AI was used
 
-<!-- Claude's draft: check every sentence and rewrite it in your own words. -->
 
-I used Claude, Anthropic's AI assistant, throughout: as a tutor and as a pair programmer.
-
+I used Claude Opus 5.5, Anthropic's AI assistant, throughout: as a tutor and as a pair programmer.
 - I wrote the code that carries the business logic: serializer validation, permissions, the services in `events/services.py` and the filters. I also wrote the business-rule tests, before the code they test.
 - Claude wrote the plumbing, such as settings, the error handler, Docker, CI, logging, test fixtures and a first draft of this README. I read and annotated each piece before committing it.
 - Claude reviewed my code like a pull request, and checked its claims in its own copy of the project: for example, it read PostgreSQL's lock log to show the order of statements in a race, and broke each rule on purpose to confirm that a test fails.
 - Claude drafted the `DECISIONS.md` entries and commit messages; I edited them.
 
-My rule throughout: if I couldn't explain a line, it didn't ship.
+My rule throughout working on this project: I should be able to explain not just the design of the API, but also how it's implemented in code. As someone unfamiliar with the stack required for this project, and web development in general, this is my best attempt at balancing learning a new framework, producing deliverables, and most importantly establishing ownership over the work.
